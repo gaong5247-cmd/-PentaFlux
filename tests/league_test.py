@@ -73,7 +73,7 @@ class League(unittest.TestCase):
             dest=root/'loop'
             cmd=['loop','--init',initial,'--teacher',teacher,'--out',dest,'--generations',2,
                  '--games',4,'--arena-games',4,'--nodes',64,'--arena-nodes',64,'--root-width',8,
-                 '--depth',2,'--workers',2,'--rows',40,'--epochs',1,'--start-teacher',.85,'--end-teacher',0]
+                 '--depth',2,'--workers',2,'--rows',40,'--epochs',1,'--start-teacher',.85,'--end-teacher',0,'--schedule','generations']
             s=run(*cmd,'--stop-after',1);self.assertIn('teacher_rows 34 selfplay_rows 6',s)
             first=dest/'gen001'/'champion.pfx';saved=first.read_bytes()
             s=run(*cmd);self.assertIn('Gen 1 already complete',s);self.assertIn('teacher_rows 0 selfplay_rows 40',s)

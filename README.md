@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X v0.6.0
+# PentaFlux / DPL-X v0.7.0
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -38,7 +38,7 @@ has changed, so selfplay, arena and curriculum manifests are versioned:
 finish incomplete older runs using their original executable, then start a
 new output directory with the last completed champion. Completed v0.4/v0.5
 arenas can still be used by standalone promotion. Do not reuse an old
-run directory for v0.6 search. TT is search-local, not a configurable GUI hash.
+run directory for changed search. v0.7 retains v0.6 search and PF1/PF2 compatibility; only the loop manifest changes. TT is search-local, not a configurable GUI hash.
 
 ## VCF / VCT proof stage (v0.6)
 
@@ -131,16 +131,77 @@ Mixed replay training can continue from the original model while keeping it inta
 .\build\Release\pentaflux.exe train-mixed --teacher "..\-PentaFlux-TRAINER\runs\teacher003" --selfplay runs\gen001 --init first.pfx --out candidate001.pfx --teacher-ratio 0.85 --rows 10000 --epochs 2 --lr 0.001 --outcome-weight 0.35
 ```
 
-Each epoch randomly interleaves exactly the requested proportions of PF1
-teacher and PF2 selfplay samples (rounded to whole rows). Shards are shuffled
-and streamed; if a source is smaller than the quota, it is replayed. For known
-outcomes, the scalar value target blends the search target and actual result;
-unknown outcomes retain only the search target. Policy updates use ranked
-search candidates. `train` also accepts PF2 and mixed-format directories.
-An existing output model is never overwritten by `train-mixed`. The candidate
-must be strength-tested before promotion; use the arena and loop commands
-below. A held-out training validation split is not yet implemented. Run `python tests/selfplay_test.py PATH_TO_EXE`
-to test the pipeline with a small synthetic model.
+### Stable DPL-X optimizer (v0.7)
+
+The native PFX1 file format and 196,608 parameter tables are unchanged.
+No GPU or neural tensor library is required.
+
+- Value training uses a soft binary cross-entropy on the tanh evaluation,
+  with a bounded aggregate feature step after merging signed duplicate
+  indices. Incorrect saturated predictions can still recover. Known PF2
+  outcomes blend into the search target, discounted when the game actually
+  played an inferior exploratory move. Teacher/self score scales are
+  separately configurable (`--teacher-scale`, `--self-scale`, default 600);
+  this is not a claim of calibrated WDL.
+- Policy/interaction training uses candidate-only softmax distillation with
+  confidence proportional to the spread of search scores. Exact ties alone
+  do **not** overwrite existing move preferences. A weak additional
+  outcome gradient (default 0.05) uses the detached current policy as the
+  reference, only for competitive explored/tied moves with known win/loss,
+  excluding large-regret and mate-like scores. This is noisy, conservative
+  credit assignment, not proof the played move caused the outcome.
+  Models never learn fabricated labels for unsearched moves.
+- Separate `--lr` (value) and `--policy-lr` (defaults to half value LR),
+  with zero allowed to freeze either head. `--optimizer legacy` restores
+  the old MSE/pairwise update (no outcome-driven policy) for controlled
+  comparisons with the same modern sampler. Validation always uses the
+  stable evaluation objective to make metric comparisons consistent.
+  `--policy-temperature` (600), `--policy-outcome-weight` (0.05).
+  Direction reversal and permutation already give exact mathematical D4
+  symmetry (up to floating-point rounding); rotating/reflection-augmenting
+  the same sample would duplicate equivalent features.
+- Each epoch interleaves exact teacher/current/replay quotas. A bounded
+  row shuffle buffer (512 default) mixes adjacent positions; full source
+  passes are cycled only when needed. Repeat `--replay PF2_DIR` to add
+  older data, and use `--replay-ratio .35` to specify the fraction of
+  the *selfplay* quota drawn from older data.
+- Whole-shard held-out validation (`--validation-ratio .05`, fixed filename
+  hash, approximately 5%) is never used for this run's weight updates.
+  PF2 splits are game-grouped; PF1 splits are shard-grouped. Very small or
+  single-file sources may have no held-out shards; use a larger dataset
+  for meaningful validation. Validation is measured before and after
+  epochs (up to `--validation-rows 2000` per source). An original
+  checkpoint may already have seen these records, so this is a holdout for
+  the new updates, not a guarantee of independent pretraining data.
+  Do not supply duplicate copies of a game as different sources.
+- Logs report value MSE/CE, policy CE for non-tied search labels,
+  multicandidate rows, nonzero logit-gradient rows, tie rows,
+  outcome-credit rows and replay counts. `ranking_pairs` now counts
+  candidate alternatives including ties, not the old number of positive
+  score-gap updates. A nonzero logit gradient can still cancel in shared
+  sparse features.
+
+`train` also accepts PF2 and mixed-format directories using the improved
+optimizer, without held-out splitting. An existing output model is never
+overwritten by `train-mixed`. Strength must be confirmed with an arena.
+Run `python tests/training_test.py PATH_TO_EXE` for integration tests.
+
+### Optional deeper reanalysis
+
+```powershell
+.\build\Release\pentaflux.exe reanalyze --model first.pfx --input runs/gen001 --out runs/reanalyzed001 --nodes 8192 --depth 8 --workers 6 --stride 4
+```
+
+Reanalysis performs real searches on old PF2 histories, keeping their actual
+played move and outcome. If the played move is no longer searched, that
+position is skipped (never invent a candidate score). `--stride` samples
+every Nth row, and `--files` optionally limits randomly selected shards.
+A manifest binds the source/model/settings. Completed output shards can be
+reused. Output contains sampled PF2 positions, **not full selfplay games**;
+use it as a training source, not as a selfplay resume directory. Use it as
+a replacement for the same raw games, not alongside duplicate originals.
+Reanalysis is optional and not automatically performed each generation,
+so CPU selfplay throughput is not reduced by extra searches.
 
 ## Paired arena, promotion, and automatic training
 
@@ -179,11 +240,18 @@ passes (exit 2 if rejected). Existing models are never overwritten.
 ```
 
 Each generation runs selfplay with the current champion, trains a candidate
-on the new PF2 data mixed with PF1 teacher rows, then runs an independent
-paired arena. The teacher proportion decreases linearly from 85% in
-generation 1 to 0% in generation 100 (for a one-generation run it stays at
-the start ratio). Training is 100,000 sampled rows per epoch by default,
-not necessarily the whole replay; undersized sources are cycled.
+on new PF2 data, recent replay and PF1 teacher rows, then runs an independent
+paired arena. By default the teacher proportion decreases with **accepted**
+promotions, not failed attempts; `--schedule generations` restores the old
+linear per-generation schedule. The previous four generations contribute
+35% of the selfplay quota (when available). Additional external PF2 sources
+may be supplied with repeated `--replay`. After consecutive rejections,
+value/policy learning rates halve per attempt, down to 1/8 of their initial
+rates (value floor 1e-8); a promotion resets the rejection streak.
+Use `--adaptive-lr 0` to disable this behavior, or `--replay-gens 0`
+and `--replay-ratio 0` to disable historical replay. These heuristics
+are not a guarantee of improvement. Training is 100,000 sampled rows per
+epoch by default, not necessarily the whole dataset; undersized sources cycle.
 Every generation keeps its candidate, arena, selfplay and immutable
 champion.pfx, even if the candidate loses. Only a promoted candidate becomes
 the next champion. At full completion the run's root champion.pfx is published.
@@ -197,7 +265,7 @@ Completed selfplay games, completed arena pairs, completed candidate files and
 completed generations are reused. Incomplete training restarts from the
 previous champion instead of trying to resume partial SGD updates.
 The manifest binds all substantive training settings, initial model and PF1
-file contents. Do not edit data/settings mid-run or run two processes on the
+file contents and external replay signatures. v0.7 requires a fresh loop output directory; existing PFX1 champions and completed PF2 data remain usable. Do not edit data/settings mid-run or run two processes on the
 same directory. New settings require a new output directory.
 Run `python tests/league_test.py PATH_TO_EXE` for an end-to-end test.
 
@@ -232,5 +300,5 @@ Not yet tournament ready.
 1. Held-out group-level validation and teacher/selfplay target calibration.
 2. Profile training, add packed records, SIMD dispatch, sparse feature caching, and parallel CPU weight updates.
 3. Deeper/interior threat proof integration, defensive threat analysis, ablation and external arena validation, complete tournament time control.
-4. Longer-term replay across generations, opening suite diversity and statistically stronger promotion experiments.
+4. Stronger promotion experiments, calibrated source targets and independent external opening/engine benchmarks.
 5. Quantization and measured old-CPU inference/learning benchmarks.

@@ -2,7 +2,7 @@
 
 namespace proto {
 using U64=uint64_t;
-constexpr const char* VERSION="0.6.0";
+constexpr const char* VERSION="0.7.0";
 std::string upper(std::string s){for(char& c:s)c=char(std::toupper(static_cast<unsigned char>(c)));return s;}
 std::string lower(std::string s){for(char& c:s)c=char(std::tolower(static_cast<unsigned char>(c)));return s;}
 std::string trim(std::string s){auto a=s.find_first_not_of(" \t\r\n");if(a==std::string::npos)return {};return s.substr(a,s.find_last_not_of(" \t\r\n")-a+1);}
