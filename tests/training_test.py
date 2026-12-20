@@ -16,6 +16,49 @@ def fields(line):
     return tuple(prefix),pairs
 
 class Training(unittest.TestCase):
+    def test_x2_upgrade_training_and_loop(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);teacher=root/'teacher.pf1';init=root/'first.pfx'
+            teacher.write_text(('PF1 15 4 112 113 97 127 2 82 800 114 -600\n'
+                                'PF1 15 3 112 113 97 2 127 150 98 -500\n')*16)
+            run('train',teacher,init,1,.001)
+            raw=init.read_bytes();up=root/'up.pfx'
+            run('upgrade-model',init,up);u=up.read_bytes()
+            bank=(256+4096+256*257//2+1296+2**18)*4
+            self.assertEqual(u[:4],b'PFX2')
+            self.assertEqual(u[4:len(raw)],raw[4:])
+            self.assertEqual(u[len(raw):],bytes(bank*2))
+            run('upgrade-model',init,up,code=1)
+            args=['train-mixed','--init',init,'--architecture','x2','--freeze-base',1,
+                  '--teacher',teacher,'--teacher-ratio',1,'--rows',128,'--epochs',1]
+            for name,lr,plr in [('value',.001,0),('policy',0,.001),('both',.001,.001),('none',0,0)]:
+                path=root/(name+'.pfx');run(*args,'--out',path,'--lr',lr,'--policy-lr',plr)
+                trained=path.read_bytes();self.assertEqual(trained[:len(raw)],u[:len(raw)])
+                self.assertEqual(trained[len(raw):len(raw)+bank]==bytes(bank),not lr)
+                self.assertEqual(trained[len(raw)+bank:]==bytes(bank),not plr)
+            self.assertEqual(init.read_bytes(),raw)
+            run(*args,'--out',root/'legacy.pfx','--optimizer','legacy',code=1)
+            run('search-bench','--model',root/'both.pfx','--positions',2,'--nodes',128,'--root-width',8)
+            bad=root/'truncated.pfx';bad.write_bytes(u[:-4])
+            run('search-bench','--model',bad,'--positions',1,code=1)
+            dest=root/'x2-loop'
+            largs=['loop','--init',init,'--teacher',teacher,'--out',dest,
+                   '--generations',2,'--games',4,'--arena-games',8,'--nodes',64,'--arena-nodes',128,
+                   '--workers',2,'--root-width',8,'--depth',2,'--rows',100,'--epochs',1,
+                   '--start-teacher',.8,'--end-teacher',.8,'--threshold',1,
+                   '--architecture','x2','--freeze-base',1,'--reanalyze-nodes',256,
+                   '--reanalyze-stride',2,'--reanalyze-min-depth',2,'--validation-ratio',0]
+            log=run(*largs,'--stop-after',1)
+            self.assertIn('Completed reanalysis:',log)
+            self.assertIn('Training DPL-X2 stable',log)
+            first=dest/'gen001'/'candidate.pfx';candidate=first.read_bytes()
+            self.assertEqual(candidate[:4],b'PFX2');self.assertEqual(candidate[4:len(raw)],raw[4:])
+            self.assertNotEqual(candidate[len(raw):],bytes(bank*2))
+            self.assertTrue(list((dest/'gen001'/'reanalyzed').glob('*.pf2')))
+            log=run(*largs);self.assertIn('Gen 1 already complete',log)
+            self.assertEqual(first.read_bytes(),candidate)
+            self.assertTrue((dest/'champion.pfx').exists())
+
     def test_replay_reanalysis_and_adaptive(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);teacher=root/'teacher';teacher.mkdir();init=root/'first.pfx'

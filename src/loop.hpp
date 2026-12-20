@@ -8,7 +8,8 @@ struct Config{
     float startTeacher=.85f,endTeacher=0,lr=.001f,weight=.35f,threshold=.55f;
     float policyLr=-1,policyOutcome=.05f,teacherScale=600,selfScale=600,temperature=600,replayRatio=.35f,validationRatio=.05f;
     int replayGens=4,shuffle=512;uint64_t validationRows=2000;
-    bool adaptive=true,acceptedSchedule=true;std::string optimizer="stable";std::vector<fs::path> externalReplay;
+    bool adaptive=true,acceptedSchedule=true,upgrade=false,freezeBase=false;std::string optimizer="stable";
+    uint64_t reanalyzeNodes=0;int reanalyzeStride=4,reanalyzeMinDepth=2;std::vector<fs::path> externalReplay;
 };
 std::string number(float f){std::ostringstream o;o<<std::setprecision(9)<<f;return o.str();}
 float ratio(const Config& c,int gen){
@@ -25,7 +26,7 @@ std::string replaySignature(const Config& c){
     return o.str();
 }
 std::string manifest(const Config& c){
-    std::ostringstream o;o<<"PFLOOP4\ninitial "<<sp::fingerprint(c.initial)<<"\nteacher "<<teacherSignature(c)
+    std::ostringstream o;o<<"PFLOOP5\ninitial "<<sp::fingerprint(c.initial)<<"\nteacher "<<teacherSignature(c)
       <<"\ngenerations "<<c.generations<<"\ngames "<<c.games<<"\narena_games "<<c.arenaGames
       <<"\nsize "<<c.size<<"\ndepth "<<c.depth<<"\nwidth "<<c.width<<"\nnodes "<<c.nodes<<"\narena_nodes "<<c.arenaNodes
       <<"\nrows "<<c.rows<<"\nepochs "<<c.epochs<<"\nseed "<<c.seed<<"\nstart_teacher "<<number(c.startTeacher)
@@ -35,6 +36,8 @@ std::string manifest(const Config& c){
       <<"\nreplay_generations "<<c.replayGens<<"\nreplay_ratio "<<number(c.replayRatio)<<"\nexternal_replay "<<replaySignature(c)
       <<"\nvalidation_ratio "<<number(c.validationRatio)<<"\nvalidation_rows "<<c.validationRows<<"\nshuffle "<<c.shuffle
       <<"\nadaptive "<<c.adaptive<<"\naccepted_schedule "<<c.acceptedSchedule
+      <<"\narchitecture "<<(c.upgrade?"x2":"keep")<<"\nfreeze_base "<<c.freezeBase
+      <<"\nreanalyze_nodes "<<c.reanalyzeNodes<<"\nreanalyze_stride "<<c.reanalyzeStride<<"\nreanalyze_min_depth "<<c.reanalyzeMinDepth
       <<"\nthreshold "<<number(c.threshold)<<'\n';return o.str();
 }
 int invoke(int (*fn)(int,char**),std::vector<std::string> args){
@@ -49,7 +52,11 @@ void run(Config c){
     if(c.initial.empty()||c.out.empty()||c.startTeacher<c.endTeacher||c.nodes<=uint64_t(c.width)||
        c.arenaNodes<=uint64_t(c.width)||c.arenaGames%2||(c.size!=15&&c.size!=19)||!c.rows||c.rows>1000000000||
        c.stopAfter>c.generations||c.validationRows>1000000)throw std::runtime_error("invalid loop settings (require initial model, out, even arena games, valid nodes and decreasing teacher ratio)");
-    Model m;m.load(c.initial);league::bindManifest(c.out,manifest(c));
+    Model m;m.load(c.initial);
+    if(c.optimizer=="legacy"&&(m.extended()||c.upgrade||c.freezeBase))throw std::runtime_error("legacy optimizer requires unfrozen PFX1");
+    if(c.freezeBase&&!m.extended()&&!c.upgrade)throw std::runtime_error("--freeze-base requires PFX2 or --architecture x2");
+    if(c.reanalyzeNodes&&(c.reanalyzeNodes<=c.nodes||c.reanalyzeMinDepth>std::max(c.depth,10)))throw std::runtime_error("reanalysis nodes must exceed selfplay nodes; invalid minimum depth");
+    league::bindManifest(c.out,manifest(c));
     auto initial=c.out/"initial.pfx";if(!fs::exists(initial))league::copyModel(c.initial,initial);
     if(sp::fingerprint(initial)!=sp::fingerprint(c.initial))throw std::runtime_error("initial checkpoint differs");
     fs::path champion=initial;int limit=c.stopAfter?c.stopAfter:c.generations;int accepted=0,streak=0;
@@ -73,14 +80,21 @@ void run(Config c){
             if(invoke(selfplay_cli,{"pentaflux","selfplay","--model",champion.string(),"--out",data.string(),
                 "--games",st(c.games),"--workers",st(c.workers),"--nodes",st(c.nodes),"--root-width",st(c.width),
                 "--depth",st(c.depth),"--size",st(c.size),"--seed",st(seed)})!=0)throw std::runtime_error("selfplay failed");
+            if(c.reanalyzeNodes){
+                auto refined=dir/"reanalyzed";
+                if(invoke(reanalysis::cli,{"pentaflux","reanalyze","--model",champion.string(),"--input",data.string(),"--out",refined.string(),
+                    "--nodes",st(c.reanalyzeNodes),"--depth",st(std::max(c.depth,10)),"--min-depth",st(c.reanalyzeMinDepth),"--root-width",st(c.width),
+                    "--workers",st(c.workers),"--stride",st(c.reanalyzeStride),"--seed",st(seed)})!=0)throw std::runtime_error("reanalysis failed");
+                data=refined; // never duplicate raw and refined versions of a position
+            }
             std::vector<std::string> args={"pentaflux","train-mixed","--teacher",c.teacher.string(),"--selfplay",data.string(),
                 "--init",champion.string(),"--out",candidate.string(),"--teacher-ratio",number(teacherRatio),
-                "--rows",st(c.rows),"--epochs",st(c.epochs),"--optimizer",c.optimizer,"--lr",number(lr),"--policy-lr",number(policyLr),"--outcome-weight",number(c.weight),
+                "--rows",st(c.rows),"--epochs",st(c.epochs),"--optimizer",c.optimizer,"--architecture",c.upgrade?"x2":"keep","--freeze-base",st(int(c.freezeBase)),"--lr",number(lr),"--policy-lr",number(policyLr),"--outcome-weight",number(c.weight),
                 "--policy-outcome-weight",number(c.policyOutcome),"--teacher-scale",number(c.teacherScale),"--self-scale",number(c.selfScale),
                 "--policy-temperature",number(c.temperature),"--validation-ratio",number(c.validationRatio),"--validation-rows",st(c.validationRows),
                 "--shuffle-buffer",st(c.shuffle),"--replay-ratio",number(c.replayRatio),"--seed",st(sp::seedGame(seed,1))};
             if(c.replayRatio>0){
-                for(int prev=std::max(1,gen-c.replayGens);prev<gen;++prev){args.push_back("--replay");args.push_back((genPath(c,prev)/"selfplay").string());}
+                for(int prev=std::max(1,gen-c.replayGens);prev<gen;++prev){args.push_back("--replay");args.push_back((genPath(c,prev)/(c.reanalyzeNodes?"reanalyzed":"selfplay")).string());}
                 for(auto& path:c.externalReplay){args.push_back("--replay");args.push_back(path.string());}
             }
             if(invoke(mixed_cli,std::move(args))!=0)throw std::runtime_error("training failed");
@@ -103,7 +117,7 @@ void run(Config c){
 }
 int cli(int argc,char** argv){
     Config c;for(int i=2;i<argc;++i){
-        std::string a=argv[i];if(a=="--help"){std::cout<<"loop --init FILE --teacher PF1_DIR --out DIR [--generations 100 --stop-after N --games 10000 --workers 6 --nodes 512 --arena-games 400 --arena-nodes 2048 --root-width 24 --depth 6 --size 15 --rows 100000 --epochs 2 --start-teacher .85 --end-teacher 0 --optimizer stable|legacy --lr .001 --outcome-weight .35 --policy-lr .0005 --policy-outcome-weight .05 --teacher-scale 600 --self-scale 600 --policy-temperature 600 --replay-gens 4 --replay-ratio .35 --replay PF2_DIR --validation-ratio .05 --validation-rows 2000 --shuffle-buffer 512 --schedule accepted|generations --adaptive-lr 1 --threshold .55 --seed 42]\n";return 0;}
+        std::string a=argv[i];if(a=="--help"){std::cout<<"loop --init FILE --teacher PF1_DIR --out DIR [--generations 100 --stop-after N --games 10000 --workers 6 --nodes 512 --arena-games 400 --arena-nodes 2048 --root-width 24 --depth 6 --size 15 --rows 100000 --epochs 2 --start-teacher .85 --end-teacher 0 --optimizer stable|legacy --architecture keep|x2 --freeze-base 0 --reanalyze-nodes 0 --reanalyze-stride 4 --reanalyze-min-depth 2 --lr .001 --outcome-weight .35 --policy-lr .0005 --policy-outcome-weight .05 --teacher-scale 600 --self-scale 600 --policy-temperature 600 --replay-gens 4 --replay-ratio .35 --replay PF2_DIR --validation-ratio .05 --validation-rows 2000 --shuffle-buffer 512 --schedule accepted|generations --adaptive-lr 1 --threshold .55 --seed 42]\n";return 0;}
         auto v=cli_arg(argc,argv,i);
         if(a=="--init")c.initial=v;else if(a=="--teacher")c.teacher=v;else if(a=="--out")c.out=v;
         else if(a=="--generations")c.generations=cli_int(v,1,10000);else if(a=="--stop-after")c.stopAfter=cli_int(v,1,10000);
@@ -114,6 +128,10 @@ int cli(int argc,char** argv){
         else if(a=="--size")c.size=cli_int(v,15,19);else if(a=="--rows")c.rows=cli_num(v);else if(a=="--seed")c.seed=cli_num(v);
         else if(a=="--start-teacher")c.startTeacher=cli_float(v,0,1);else if(a=="--end-teacher")c.endTeacher=cli_float(v,0,1);
         else if(a=="--lr")c.lr=cli_float(v,0,1);else if(a=="--optimizer"){if(v!="stable"&&v!="legacy")throw std::runtime_error("invalid optimizer");c.optimizer=v;}else if(a=="--outcome-weight")c.weight=cli_float(v,0,1);
+        else if(a=="--architecture"){if(v!="keep"&&v!="x2")throw std::runtime_error("invalid architecture");c.upgrade=v=="x2";}
+        else if(a=="--freeze-base")c.freezeBase=cli_int(v,0,1)!=0;
+        else if(a=="--reanalyze-nodes")c.reanalyzeNodes=cli_num(v);else if(a=="--reanalyze-stride")c.reanalyzeStride=cli_int(v,1,MAX);
+        else if(a=="--reanalyze-min-depth")c.reanalyzeMinDepth=cli_int(v,1,30);
         else if(a=="--policy-lr")c.policyLr=cli_float(v,0,1);else if(a=="--policy-outcome-weight")c.policyOutcome=cli_float(v,0,1);
         else if(a=="--teacher-scale")c.teacherScale=cli_float(v,1,32768);else if(a=="--self-scale")c.selfScale=cli_float(v,1,32768);
         else if(a=="--policy-temperature")c.temperature=cli_float(v,1,32768);else if(a=="--replay-gens")c.replayGens=cli_int(v,0,100);

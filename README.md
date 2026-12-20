@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X v0.7.0
+# PentaFlux / DPL-X2 v0.8.0
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -8,6 +8,71 @@ Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse
 - Sparse supervised SGD, side-to-move teacher-score regression and candidate pair ranking. Current trainer is streaming and single-threaded; it is a baseline, not a measured throughput claim.
 - Portable scalar baseline and compile-time AVX2 gather kernel. The AVX2 artifact must only run on AVX2-capable CPUs; runtime dispatch is future work.
 - Node-limited iterative-deepening alpha-beta, immediate win/block detection, Zobrist TT, interior PVS, killer/history ordering, guarded LMR and verified null-move pruning. A selective 12-move interior beam makes this a prototype, not a complete tactical proof search.
+
+## DPL-X2 sparse residual architecture (v0.8)
+
+PFX1 remains the default for old training commands and loads unchanged.
+PFX2 is opt-in with `--architecture x2` on `train-mixed` and `loop`,
+or `upgrade-model INPUT OUTPUT`. The original three banks are copied
+bit-for-bit, and both new banks start at zero: the upgrade alone does not
+improve strength or change the mathematical evaluation.
+
+Each new value/policy bank has 300,688 FP32 weights:
+
+| Family | Entries per head |
+| --- | ---: |
+| Exact radius-2 directional pattern (4 neighbors) | 256 |
+| Exact radius-3 directional pattern (6 neighbors) | 4,096 |
+| Exact unordered radius-2 directional pair | 32,896 |
+| Exact unordered four-direction threat tuple (base-6) | 1,296 |
+| Independently mixed radius-4 directional pair residual | 262,144 |
+
+Total: **797,984 weights (~3.04 MiB)** including the original radius-4
+directional value/policy and hashed policy pair banks. Each occupied center/
+candidate uses 21 additional lookups per relevant head, scaled by 0.5.
+The exact pair and tuple indices have no hash collisions; the large pair
+bank still hashes and may collide. Its independent 18-bit mixer supplements,
+rather than replaces, the old 16-bit policy hash.
+
+A precomputed 65,536-entry line lookup extracts the inner patterns and
+classifies the centered line as quiet, latent three, open three, four,
+two immediate winning squares, or five. Gaps and blocked edges are
+included. Sorting the four threat classes gives distinct learned tuple
+features for e.g. double-three, four-three and double-four. These are
+local freestyle pattern descriptors, not Renju forbidden-move decisions
+or proofs of a forced win. Both heads learn short, medium, long and
+cross-direction information. Existing VCF/VCT proof search is unchanged.
+
+X2 make/unmake caches the contribution and directional codes of each
+occupied center; only the changed direction of a neighboring center is
+recoded. The residual sum has a scalar path and an AVX2 gather path.
+Stable sparse updates use the same feature maps for inference/training,
+merge repeated features, and respect the separate value/policy LRs.
+
+`--freeze-base 1` trains only the residual banks so the original learned
+weights remain intact (default 0 trains all banks). PFX2 requires the stable
+optimizer; legacy remains available for PFX1. PFX2 is native-endian FP32
+with the original three banks followed by the residual value and policy
+banks. Old executables cannot read PFX2. PF1 and PF2 records are unchanged.
+
+Example: evaluate new features while preserving the old champion's weights:
+
+```powershell
+.\build\Release\pentaflux.exe loop --init runs/curriculum_v07/initial.pfx --teacher "..\-PentaFlux-TRAINER\runs\teacher003" --out runs/curriculum_v08_x2 --architecture x2 --freeze-base 1 --generations 100 --stop-after 3 --games 2000 --workers 6 --nodes 2048 --reanalyze-nodes 8192 --reanalyze-stride 4 --reanalyze-min-depth 2 --arena-games 400 --arena-nodes 8192 --rows 100000 --epochs 1 --lr 0.001 --policy-lr 0.0005 --start-teacher 0.90 --end-teacher 0.70 --outcome-weight 0.20 --adaptive-lr 0 --threshold 0.55
+```
+
+Use an immutable completed champion instead of the example initial path
+if that champion is stronger. No new hardware is required. The expanded
+feature set costs memory and training work; actual performance/strength
+must be measured, not inferred from parameter count.
+
+Development smoke benchmark (Linux, GCC AVX2, 100,000 sampled rows,
+local small synthetic PF2 dataset, 1 epoch): PFX1 66.7k rows/s, X2
+with frozen base 41.9k rows/s. On 32 synthetic search positions at 2,048
+nodes, optimized search measured about 141k/150k NPS respectively with
+the two trained models. Those are not matched-strength comparisons,
+Windows measurements, or evidence of an Elo gain. Scalar and AVX2
+regression suites cover both architectures.
 
 ## Search v0.5 and later
 
@@ -38,7 +103,7 @@ has changed, so selfplay, arena and curriculum manifests are versioned:
 finish incomplete older runs using their original executable, then start a
 new output directory with the last completed champion. Completed v0.4/v0.5
 arenas can still be used by standalone promotion. Do not reuse an old
-run directory for changed search. v0.7 retains v0.6 search and PF1/PF2 compatibility; only the loop manifest changes. TT is search-local, not a configurable GUI hash.
+run directory for changed search. v0.8 retains the v0.6 search rules and PF1/PF2 compatibility; the loop and reanalysis manifest formats change. TT is search-local, not a configurable GUI hash.
 
 ## VCF / VCT proof stage (v0.6)
 
@@ -92,11 +157,11 @@ For an AVX2-specific artifact add `-DPF_AVX2=ON` using a different build directo
 .\build\Release\pentaflux.exe first.pfx
 ```
 
-For Linux use `./build/pentaflux` (actual path depends on generator). A final optional argument to `train` loads an initial model before continuing. Output is an FP32 native-endian PFX1 file (not yet a portable quantized format). `pentaflux test` exercises incremental make/unmake, parser, and immediate tactical search. Running with no model starts with zero learned weights and the hand-crafted tactical ordering.
+For Linux use `./build/pentaflux` (actual path depends on generator). A final optional argument to `train` loads an initial model before continuing. Output is an FP32 native-endian PFX1 or PFX2 file matching the input architecture (not yet a portable quantized format). `pentaflux test` exercises incremental make/unmake, parser, and immediate tactical search. Running with no model starts with zero learned weights and the hand-crafted tactical ordering.
 
 ## CPU selfplay and replay training
 
-Use a trained PFX1 network. Each worker plays independent games with the same
+Use a trained PFX1 or PFX2 model. Each worker plays independent games with the same
 read-only DPL-X weights; no GPU, teacher engine, or Python runtime is required.
 
 ```powershell
@@ -133,7 +198,7 @@ Mixed replay training can continue from the original model while keeping it inta
 
 ### Stable DPL-X optimizer (v0.7)
 
-The native PFX1 file format and 196,608 parameter tables are unchanged.
+For PFX1, the native file format and 196,608 parameter tables are unchanged. PFX2 extends the same stable optimizer with residual banks.
 No GPU or neural tensor library is required.
 
 - Value training uses a soft binary cross-entropy on the tanh evaluation,
@@ -189,7 +254,7 @@ Run `python tests/training_test.py PATH_TO_EXE` for integration tests.
 ### Optional deeper reanalysis
 
 ```powershell
-.\build\Release\pentaflux.exe reanalyze --model first.pfx --input runs/gen001 --out runs/reanalyzed001 --nodes 8192 --depth 8 --workers 6 --stride 4
+.\build\Release\pentaflux.exe reanalyze --model first.pfx --input runs/gen001 --out runs/reanalyzed001 --nodes 16384 --depth 10 --min-depth 2 --workers 6 --stride 4
 ```
 
 Reanalysis performs real searches on old PF2 histories, keeping their actual
@@ -200,8 +265,16 @@ A manifest binds the source/model/settings. Completed output shards can be
 reused. Output contains sampled PF2 positions, **not full selfplay games**;
 use it as a training source, not as a selfplay resume directory. Use it as
 a replacement for the same raw games, not alongside duplicate originals.
-Reanalysis is optional and not automatically performed each generation,
-so CPU selfplay throughput is not reduced by extra searches.
+Reanalysis is optional. Set `--reanalyze-nodes 8192` (strictly greater
+than selfplay nodes) on the loop to insert a resumable parallel deeper
+search stage before each candidate training. `--reanalyze-stride 4` and
+`--reanalyze-min-depth 2` are loop defaults. Low-depth rows are skipped,
+except proven VCF/VCT/immediate wins. Mean newly completed depth, shallow
+skips, and proof/immediate counts are reported. Reanalysis uses only the
+champion, not Rapfi; deeper searches are better-budget labels, not a
+guarantee of truth. The loop trains/replays the refined files instead of
+the raw versions. This costs additional CPU time. Standalone reanalysis
+defaults to 16,384 nodes, depth 10 and minimum completed depth 1.
 
 ## Paired arena, promotion, and automatic training
 
@@ -265,7 +338,7 @@ Completed selfplay games, completed arena pairs, completed candidate files and
 completed generations are reused. Incomplete training restarts from the
 previous champion instead of trying to resume partial SGD updates.
 The manifest binds all substantive training settings, initial model and PF1
-file contents and external replay signatures. v0.7 requires a fresh loop output directory; existing PFX1 champions and completed PF2 data remain usable. Do not edit data/settings mid-run or run two processes on the
+file contents and external replay signatures. v0.8 requires a fresh loop output directory (PFLOOP5); existing PFX1/PFX2 champions and completed PF2 data remain usable. Reanalysis also requires a new output directory (PFREANALYZE2). Do not edit data/settings mid-run or run two processes on the
 same directory. New settings require a new output directory.
 Run `python tests/league_test.py PATH_TO_EXE` for an end-to-end test.
 
@@ -279,7 +352,7 @@ The default is Piskvork/Gomocup. Explicit modes share the same board/search/mode
 .\build\Release\pentaflux.exe --protocol gtp --model first.pfx
 ```
 
-`gomocup` is an alias for `piskvork`; `gtp`, `yixin`, and `piskvork` can also be passed positionally. `--mode` is an alias for `--protocol`. The model flag is optional. Existing `pentaflux MODEL` remains valid. For YixinBoard select the executable as a Gomocup/Piskvork engine; `YXSHOWINFO` automatically activates the extensions even in default mode. If the GUI supports launch arguments, explicitly select `--protocol yixin`. The CMake build also creates `pbrain-PentaFlux.exe` (`pbrain-PentaFlux` on Linux) alongside the main executable. For GUI launchers without argument support, put your trained PFX1 model beside the executable as `pentaflux.pfx`; it will be loaded automatically if no model is specified.
+`gomocup` is an alias for `piskvork`; `gtp`, `yixin`, and `piskvork` can also be passed positionally. `--mode` is an alias for `--protocol`. The model flag is optional. Existing `pentaflux MODEL` remains valid. For YixinBoard select the executable as a Gomocup/Piskvork engine; `YXSHOWINFO` automatically activates the extensions even in default mode. If the GUI supports launch arguments, explicitly select `--protocol yixin`. The CMake build also creates `pbrain-PentaFlux.exe` (`pbrain-PentaFlux` on Linux) alongside the main executable. For GUI launchers without argument support, put your trained PFX1/PFX2 model beside the executable as `pentaflux.pfx`; it will be loaded automatically if no model is specified.
 
 | Protocol | Supported commands / behavior |
 | --- | --- |

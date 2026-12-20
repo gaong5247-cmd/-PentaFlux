@@ -29,6 +29,7 @@ Row parse(const std::string& line){
 struct TrainOptions {
     float lr=.001f, policyLr=.0005f, resultWeight=.35f, policyOutcome=.05f;
     float teacherScale=600.f,selfScale=600.f,temperature=600.f;
+    bool freezeBase=false;
 };
 struct TrainStats {
     uint64_t count=0,pairs=0,teacher=0,self=0,outcomes=0,policyRows=0,tieRows=0,policyOutcomeRows=0,policyGradientRows=0,distillRows=0;
@@ -54,9 +55,16 @@ void learn(Model& m,const Row& r,const TrainOptions& opt,TrainStats& stats,bool 
     static thread_local SparseAccumulator<int,TABLE> value;
     static thread_local SparseAccumulator<double,TABLE> policy;
     static thread_local SparseAccumulator<double,PAIR> interaction;
-    double pred=0,norm=0;
-    for(int i=0;i<b.n*b.n;++i)if(b.a[i])for(auto key:codes(b,i,b.a[i]))value.add(key,b.a[i]==c?1:-1);
-    for(auto k:value.touched){double f=value.data[k]*scale;pred+=f*m.value[k];norm+=f*f;}
+    static thread_local SparseAccumulator<int,x2::COUNT> extraValue;
+    static thread_local SparseAccumulator<double,x2::COUNT> extraPolicy;
+    bool extended=m.extended();double pred=0,norm=0;
+    for(int i=0;i<b.n*b.n;++i)if(b.a[i]){
+        auto f=codes(b,i,b.a[i]);int sign=b.a[i]==c?1:-1;
+        for(auto key:f)value.add(key,sign);
+        if(extended)for(auto key:x2::keys(f))extraValue.add(key,sign);
+    }
+    for(auto k:value.touched){double f=value.data[k]*scale;pred+=f*m.value[k];if(!opt.freezeBase)norm+=f*f;}
+    if(extended)for(auto k:extraValue.touched){double f=extraValue.data[k]*scale*x2::SCALE;pred+=f*m.extraValue[k];norm+=f*f;}
     if(!std::isfinite(pred))throw std::runtime_error("nonfinite value prediction");
     double raw=r.pv.front().second,unit=r.selfplay?opt.selfScale:opt.teacherScale;
     double target=std::tanh(raw/unit),y=std::tanh(pred),regret=0;size_t played=0;
@@ -77,9 +85,10 @@ void learn(Model& m,const Row& r,const TrainOptions& opt,TrainStats& stats,bool 
     stats.valueCE+=std::log1p(std::exp(-2*std::abs(pred)))+std::abs(pred)-target*pred;
     if(modify){
         double g=opt.lr*e*std::min(1.,4/std::max(norm,1.))*scale;
-        for(auto k:value.touched)m.value[k]+=float(g*value.data[k]);
+        if(!opt.freezeBase)for(auto k:value.touched)m.value[k]+=float(g*value.data[k]);
+        if(extended)for(auto k:extraValue.touched)m.extraValue[k]+=float(g*x2::SCALE*extraValue.data[k]);
     }
-    value.reset();
+    value.reset();if(extended)extraValue.reset();
     size_t n=r.pv.size();
     if(n>1){
         double spread=raw-r.pv.back().second;
@@ -92,10 +101,12 @@ void learn(Model& m,const Row& r,const TrainOptions& opt,TrainStats& stats,bool 
         if(spread>0||eligible){
             std::array<double,MAX> q,p,logits;
             std::array<Codes,MAX> features;
+            std::array<x2::Keys,MAX> more;
             for(size_t i=0;i<n;++i){
                 q[i]=(r.pv[i].second-raw)/opt.temperature;
                 features[i]=codes(b,r.pv[i].first,c);auto f=features[i];double z=sum4(m.policy,f);
                 for(int a=0;a<4;++a)for(int d=a+1;d<4;++d)z+=m.interaction[pairkey(f[a],f[d])];
+                if(extended){more[i]=x2::keys(f);z+=x2::sum(m.extraPolicy,more[i]);}
                 logits[i]=p[i]=z;
             }
             softmax(q,n);double logZ=softmax(p,n);
@@ -115,11 +126,12 @@ void learn(Model& m,const Row& r,const TrainOptions& opt,TrainStats& stats,bool 
                 double delta=(1-outcomeWeight)*confidence*(q[i]-p[i])+outcomeWeight*(reward-p[i]);
                 gradient|=std::abs(delta)>1e-7;
                 if(!modify||opt.policyLr==0||delta==0)continue;
-                double g=delta*opt.policyLr/10.;auto f=features[i];
-                for(auto key:f)policy.add(key,g);
-                for(int a=0;a<4;++a)for(int d=a+1;d<4;++d)interaction.add(pairkey(f[a],f[d]),g);
+                double g=delta*opt.policyLr/((opt.freezeBase?0.:10.)+(extended?x2::FEATURES*x2::SCALE*x2::SCALE:0.));auto f=features[i];
+                if(!opt.freezeBase){for(auto key:f)policy.add(key,g);
+                    for(int a=0;a<4;++a)for(int d=a+1;d<4;++d)interaction.add(pairkey(f[a],f[d]),g);}
+                if(extended)for(auto key:more[i])extraPolicy.add(key,g*x2::SCALE);
             }
-            if(modify){for(auto k:policy.touched)m.policy[k]+=float(policy.data[k]);for(auto k:interaction.touched)m.interaction[k]+=float(interaction.data[k]);policy.reset();interaction.reset();}
+            if(modify){for(auto k:policy.touched)m.policy[k]+=float(policy.data[k]);for(auto k:interaction.touched)m.interaction[k]+=float(interaction.data[k]);policy.reset();interaction.reset();if(extended){for(auto k:extraPolicy.touched)m.extraPolicy[k]+=float(extraPolicy.data[k]);extraPolicy.reset();}}
             if(gradient)++stats.policyGradientRows;
         }
     }
@@ -129,6 +141,7 @@ void learn(Model& m,const Row& r,const TrainOptions& opt,TrainStats& stats,bool 
 // held-out groups and shuffled rows. This intentionally retains old MSE
 // gradients and non-tied pair ranking rather than outcome policy credit.
 void learnLegacy(Model& m,const Row& r,const TrainOptions& o,TrainStats& stats){
+    if(m.extended())throw std::runtime_error("legacy optimizer only supports PFX1");
     const auto& b=r.b;int c=b.side();float scale=1/std::sqrt(float(std::max(b.ply,1)));float pred=0;
     for(int i=0;i<b.n*b.n;++i)if(b.a[i])pred+=(b.a[i]==c?1:-1)*m.stone(b,i)*scale;
     double target=std::tanh(r.pv.front().second/(r.selfplay?o.selfScale:o.teacherScale)),y=std::tanh(pred);
@@ -225,13 +238,15 @@ void assess(Model& m,const std::vector<fs::path>& files,const TrainOptions& opt,
 int mixed_cli(int argc,char** argv){
     fs::path teacher,self,init,out;std::vector<fs::path> replay;
     uint64_t rows=10000,seed=42,validationRows=2000;int epochs=2,shuffle=512;
-    float ratio=.7f,replayRatio=.35f,validationRatio=.05f;TrainOptions opt;bool policyExplicit=false,legacy=false;
-    for(int i=2;i<argc;++i){std::string a=argv[i];if(a=="--help"){std::cout<<"train-mixed --teacher PF1_DIR --selfplay PF2_DIR --init MODEL --out MODEL [--teacher-ratio .7 --rows 10000 --epochs 2 --optimizer stable|legacy --lr .001 --policy-lr .0005 --outcome-weight .35 --policy-outcome-weight .05 --teacher-scale 600 --self-scale 600 --policy-temperature 600 --replay PF2_DIR (repeatable) --replay-ratio .35 --validation-ratio .05 --validation-rows 2000 --shuffle-buffer 512 --seed 42]\n";return 0;}
+    float ratio=.7f,replayRatio=.35f,validationRatio=.05f;TrainOptions opt;bool policyExplicit=false,legacy=false,upgrade=false;
+    for(int i=2;i<argc;++i){std::string a=argv[i];if(a=="--help"){std::cout<<"train-mixed --teacher PF1_DIR --selfplay PF2_DIR --init MODEL --out MODEL [--teacher-ratio .7 --rows 10000 --epochs 2 --optimizer stable|legacy --architecture keep|x2 --freeze-base 0 --lr .001 --policy-lr .0005 --outcome-weight .35 --policy-outcome-weight .05 --teacher-scale 600 --self-scale 600 --policy-temperature 600 --replay PF2_DIR (repeatable) --replay-ratio .35 --validation-ratio .05 --validation-rows 2000 --shuffle-buffer 512 --seed 42]\n";return 0;}
         auto v=cli_arg(argc,argv,i);
         if(a=="--teacher")teacher=v;else if(a=="--selfplay")self=v;else if(a=="--init")init=v;else if(a=="--out")out=v;
         else if(a=="--replay")replay.emplace_back(v);else if(a=="--rows")rows=cli_num(v);else if(a=="--epochs")epochs=cli_int(v,1,10000);
         else if(a=="--teacher-ratio")ratio=cli_float(v,0,1);else if(a=="--lr")opt.lr=cli_float(v,0,1);
         else if(a=="--optimizer"){if(v!="stable"&&v!="legacy")throw std::runtime_error("invalid optimizer");legacy=v=="legacy";}
+        else if(a=="--architecture"){if(v!="keep"&&v!="x2")throw std::runtime_error("invalid architecture");upgrade=v=="x2";}
+        else if(a=="--freeze-base")opt.freezeBase=cli_int(v,0,1)!=0;
         else if(a=="--policy-lr"){opt.policyLr=cli_float(v,0,1);policyExplicit=true;}
         else if(a=="--outcome-weight")opt.resultWeight=cli_float(v,0,1);else if(a=="--policy-outcome-weight")opt.policyOutcome=cli_float(v,0,1);
         else if(a=="--teacher-scale")opt.teacherScale=cli_float(v,1,32768);else if(a=="--self-scale")opt.selfScale=cli_float(v,1,32768);
@@ -263,10 +278,13 @@ int mixed_cli(int argc,char** argv){
     all.insert(all.end(),r.training.begin(),r.training.end());all.insert(all.end(),r.validation.begin(),r.validation.end());
     for(auto& p:all)p=fs::weakly_canonical(p);
     std::sort(all.begin(),all.end());if(std::adjacent_find(all.begin(),all.end())!=all.end())throw std::runtime_error("overlapping selfplay/replay files");
-    Model m;m.load(init);std::mt19937_64 rng(seed);
+    Model m;m.load(init);if(upgrade)m.upgrade();
+    if(legacy&&(m.extended()||opt.freezeBase))throw std::runtime_error("legacy optimizer requires unfrozen PFX1");
+    if(opt.freezeBase&&!m.extended())throw std::runtime_error("--freeze-base requires PFX2 / --architecture x2");
+    std::mt19937_64 rng(seed);
     if(!out.parent_path().empty())fs::create_directories(out.parent_path());
-    std::cout<<"Training DPL-X "<<(legacy?"legacy":"stable")<<" | value_lr "<<opt.lr<<" policy_lr "<<opt.policyLr<<" target_rows "<<tCount<<'/'<<sCount<<'/'<<rCount
-      <<" | heldout shards "<<t.validation.size()<<'/'<<s.validation.size()<<'/'<<r.validation.size()<<'\n';
+    std::cout<<"Training "<<(m.extended()?"DPL-X2":"DPL-X")<<' '<<(legacy?"legacy":"stable")<<" | value_lr "<<opt.lr<<" policy_lr "<<opt.policyLr<<" target_rows "<<tCount<<'/'<<sCount<<'/'<<rCount
+      <<" | frozen_base "<<opt.freezeBase<<" | heldout shards "<<t.validation.size()<<'/'<<s.validation.size()<<'/'<<r.validation.size()<<'\n';
     auto validate=[&](int ep){assess(m,t.validation,opt,ep,validationRows,"validation_teacher");assess(m,s.validation,opt,ep,validationRows,"validation_selfplay");assess(m,r.validation,opt,ep,validationRows,"validation_replay");};
     validate(0);
     for(int ep=1;ep<=epochs;++ep){
