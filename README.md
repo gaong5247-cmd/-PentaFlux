@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X v0.4.0
+# PentaFlux / DPL-X v0.5.0
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -7,7 +7,38 @@ Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse
 - Incremental value evaluation on make/unmake: only occupied centers affected by a changed cell are refreshed. No neural matrix products.
 - Sparse supervised SGD, side-to-move teacher-score regression and candidate pair ranking. Current trainer is streaming and single-threaded; it is a baseline, not a measured throughput claim.
 - Portable scalar baseline and compile-time AVX2 gather kernel. The AVX2 artifact must only run on AVX2-capable CPUs; runtime dispatch is future work.
-- Node-limited iterative-deepening alpha-beta, immediate win/block detection, hand-crafted tactical ordering. A selective 12-move interior beam makes this a prototype, not a complete tactical proof search.
+- Node-limited iterative-deepening alpha-beta, immediate win/block detection, Zobrist TT, interior PVS, killer/history ordering, guarded LMR and verified null-move pruning. A selective 12-move interior beam makes this a prototype, not a complete tactical proof search.
+
+## Search v0.5
+
+- Incremental Zobrist keys include board size, stone colors and side to move.
+  A private direct-mapped TT is allocated per search (64–65,536 entries,
+  scaled to the node budget) and stores depth, bound, move and normalized
+  mate scores. No cross-model or cross-worker TT sharing.
+- Interior PVS uses a null window for later moves and full-window re-search
+  when necessary. Root candidates retain full windows for PF1/PF2 MultiPV.
+- Killer/history and TT move ordering reorder only the existing interior
+  beam. LMR reduces a late quiet non-PV move by one ply and restores full
+  depth on an alpha improvement. Potential gapped three-or-better threats for
+  either color are excluded.
+- Null-move pruning is a virtual side flip, never an actual legal move.
+  It is limited to quiet non-PV nodes at depth >= 5 with a static margin,
+  no nearby potential three-or-better threats for either color, and a
+  reduced-depth real-move verification. It is still heuristic, not a proof.
+- `search-bench` compares the previous-style search (new heuristics disabled)
+  with the optimized search on the same randomized nonterminal boards and
+  node/depth budgets. It is not an Elo or strength benchmark.
+
+```powershell
+.\build\Release\pentaflux.exe search-bench --model first.pfx --positions 16 --nodes 20000 --depth 8
+```
+
+Existing PFX1 weights and PF1/PF2 datasets are compatible. Search behavior
+has changed, so selfplay, arena and curriculum manifests are versioned:
+finish any incomplete v0.4 run using its old executable, then start a new
+output directory with the last completed champion. Completed v0.4 arenas
+can still be used by standalone promotion. Do not reuse a v0.4 run
+directory for v0.5 search. TT is search-local, not a configurable GUI hash.
 
 ## Build
 
@@ -165,6 +196,6 @@ Not yet tournament ready.
 
 1. Held-out group-level validation and teacher/selfplay target calibration.
 2. Profile training, add packed records, SIMD dispatch, sparse feature caching, and parallel CPU weight updates.
-3. Zobrist hashing, TT/PVS, deeper threat proofs (VCF/VCT), complete tournament time control.
+3. Deeper threat proofs (VCF/VCT), ablation and external arena validation, complete tournament time control.
 4. Longer-term replay across generations, opening suite diversity and statistically stronger promotion experiments.
 5. Quantization and measured old-CPU inference/learning benchmarks.

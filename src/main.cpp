@@ -28,8 +28,8 @@ constexpr int MAX=19*19, TABLE=65536, PAIR=65536, WIN=1000000;
 constexpr std::array<int,4> DX={1,0,1,1}, DY={0,1,1,-1};
 using Codes=std::array<unsigned,4>;
 struct Board {
-    int n=15, ply=0; std::array<int,MAX> a{};
-    int side() const {return ply%2?2:1;}
+    int n=15, ply=0; std::array<int,MAX> a{}; bool flipped=false;
+    int side() const {return ((ply%2)!=flipped)?2:1;}
     bool legal(int m) const {return m>=0&&m<n*n&&!a[m];}
     int get(int x,int y) const {return x<0||y<0||x>=n||y>=n?3:a[y*n+x];}
     void play(int m){if(!legal(m))throw std::runtime_error("illegal move");a[m]=side();++ply;}
@@ -77,42 +77,25 @@ struct State{
     int eval()const{return int(std::clamp(val/(std::sqrt(double(std::max(1,b.ply))))*(b.side()==1?1:-1)*600.,-10000.,10000.));}
 };
 int heuristic(const Board& b,int m,int c){int x=m%b.n,y=m/b.n,total=0;for(int d=0;d<4;++d){int len=1,open=0;for(int s:{-1,1}){int k=1;while(k<=4&&b.get(x+s*k*DX[d],y+s*k*DY[d])==c){++len;++k;}open+=b.get(x+s*k*DX[d],y+s*k*DY[d])==0;}if(len>=5)return WIN;static constexpr int v[5]={0,1,8,40,250};total+=v[len]*(1+open*open);}return total;}
-struct RootLine { int move=0, score=0; std::vector<int> pv; uint64_t nodes=0; };
-struct Search {
-    using Clock=std::chrono::steady_clock;
-    State s;uint64_t nodes=0,limit=0;bool stopped=false;int completedDepth=0;
-    const std::atomic_bool* cancel=nullptr;Clock::time_point start=Clock::now(),deadline=Clock::time_point::max();
-    std::array<std::array<int,32>,32> pv{};std::array<int,32> lengths{};
-    explicit Search(Board b,const Model& m,uint64_t l,uint64_t millis=0,const std::atomic_bool* c=nullptr):s(b,m),limit(l),cancel(c){if(millis)deadline=start+std::chrono::milliseconds(millis);}
-    bool stop(){return stopped=stopped||(cancel&&cancel->load(std::memory_order_relaxed))||nodes>=limit||(deadline!=Clock::time_point::max()&&(nodes&63u)==0&&Clock::now()>=deadline);}
-    std::vector<int> order(const std::array<bool,MAX>* blocked=nullptr){
-        auto v=s.b.candidates();if(blocked){v.erase(std::remove_if(v.begin(),v.end(),[&](int i){return (*blocked)[i];}),v.end());if(v.empty())for(int i=0;i<s.b.n*s.b.n;++i)if(s.b.legal(i)&&!(*blocked)[i])v.push_back(i);}
-        int c=s.b.side(),o=3-c;for(int m:v)if(s.b.win(m,c))return {m};std::vector<int> forced;for(int m:v)if(s.b.win(m,o))forced.push_back(m);if(!forced.empty())return forced;
-        std::vector<std::pair<double,int>> rank;rank.reserve(v.size());for(int m:v)rank.push_back({heuristic(s.b,m,c)+0.8*heuristic(s.b,m,o)+20*s.model.rank(s.b,m,c),m});std::sort(rank.begin(),rank.end(),std::greater<>());v.clear();for(auto p:rank)v.push_back(p.second);return v;
-    }
-    int negamax(int depth,int alpha,int beta,int level){
-        lengths[level]=0;if(stop())return s.eval();++nodes;
-        if(s.b.ply==s.b.n*s.b.n)return 0;
-        if(!depth)return s.eval();
-        auto moves=order();if(moves.empty())return 0;int best=-WIN;int k=0;
-        for(int m:moves){if(k++>=12)break;int c=s.b.side();int x;
-            if(s.b.win(m,c)){x=WIN-level;lengths[level+1]=0;}
-            else{s.move(m);x=-negamax(depth-1,-beta,-alpha,level+1);s.undo(m);if(stopped)return 0;}
-            if(x>best){best=x;pv[level][0]=m;lengths[level]=1+lengths[level+1];for(int j=0;j<lengths[level+1];++j)pv[level][j+1]=pv[level+1][j];}
-            alpha=std::max(alpha,x);if(alpha>=beta||x>=WIN-level)break;
-        }return best;
-    }
-    std::vector<RootLine> root(int maxdepth=6,const std::array<bool,MAX>* blocked=nullptr,int maxRootMoves=0){
-        auto moves=order(blocked);if(maxRootMoves>0&&moves.size()>size_t(maxRootMoves))moves.resize(maxRootMoves);if(moves.empty())return {};std::vector<RootLine> result={{moves[0],s.eval(),{moves[0]},0}};
-        maxdepth=std::clamp(maxdepth,1,30);
-        for(int d=1;d<=maxdepth&&!stop();++d){std::vector<RootLine> r;for(int m:moves){auto before=nodes;int c=s.b.side();if(s.b.win(m,c)){r={{m,WIN,{m},0}};break;}s.move(m);int sc=-negamax(d-1,-WIN,WIN,1);s.undo(m);if(stopped)break;RootLine l{m,sc,{m},nodes-before};for(int j=0;j<lengths[1];++j)l.pv.push_back(pv[1][j]);r.push_back(std::move(l));}if(stopped)break;std::stable_sort(r.begin(),r.end(),[](const auto& a,const auto& b){return a.score>b.score;});if(!r.empty()){completedDepth=d;result=std::move(r);moves.clear();for(const auto& p:result)moves.push_back(p.move);if(result[0].score>=WIN-30)break;}}
-        return result;
-    }
-};
+#include "search.hpp"
 #include "training.hpp"
 #include "selfplay.hpp"
 #include "arena.hpp"
 #include "loop.hpp"
 #include "protocol.hpp"
-void test(){Model m;std::mt19937 rng(42);for(auto& x:m.value)x=float(int(rng()%1000)-500)/1000;Board b;State s(b,m);std::vector<int> moves;for(int i=0;i<40;++i){auto v=s.b.candidates();int p=v[rng()%v.size()];s.move(p);moves.push_back(p);State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("incremental mismatch");}while(!moves.empty()){s.undo(moves.back());moves.pop_back();State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("undo mismatch");}auto r=parse("PF1 15 2 112 113 2 114 100 111 50");if(r.pv.size()!=2)throw std::runtime_error("bad parser test");Board t;for(int i=0;i<4;++i){t.play(112+i);t.play(15+i);}Search ss(t,m,100);auto pv=ss.root();if(!t.win(pv.front().move,1))throw std::runtime_error("missed mate");std::cout<<"PASS\n";}
-int main(int argc,char**argv){try{Model m;if(argc>1&&std::string(argv[1])=="arena")return league::arena_cli(argc,argv);if(argc>1&&std::string(argv[1])=="promote")return league::promote_cli(argc,argv);if(argc>1&&std::string(argv[1])=="loop")return curriculum::cli(argc,argv);if(argc>1&&std::string(argv[1])=="test"){test();return 0;}if(argc>1&&std::string(argv[1])=="selfplay")return selfplay_cli(argc,argv);if(argc>1&&std::string(argv[1])=="train-mixed")return mixed_cli(argc,argv);if(argc>1&&std::string(argv[1])=="train"){if(argc<4||argc>7)throw std::runtime_error("train DATA MODEL [EPOCHS] [LR] [INIT_MODEL]");if(argc>6)m.load(argv[6]);int epochs=argc>4?std::stoi(argv[4]):3;float lr=argc>5?std::stof(argv[5]):.001f;if(epochs<1||lr<=0||!std::isfinite(lr))throw std::runtime_error("invalid training settings");train(m,argv[2],argv[3],epochs,lr);return 0;}std::string mode="piskvork";bool explicitModel=false;for(int i=1;i<argc;++i){std::string a=argv[i];if(a=="--help"||a=="-h"){std::cout<<"pentaflux [--protocol piskvork|yixin|gtp] [--model FILE]\npentaflux selfplay --model FILE --out DIR [--games N --workers N --nodes N]\npentaflux arena --champion FILE --candidate FILE --out DIR\npentaflux promote --champion FILE --candidate FILE --arena DIR --out FILE\npentaflux loop --init FILE --teacher DIR --out DIR\npentaflux train-mixed --teacher DIR --selfplay DIR --init FILE --out FILE [--teacher-ratio F --rows N]\n";return 0;}if(a=="--protocol"||a=="--mode"){if(++i>=argc)throw std::runtime_error("missing protocol");mode=argv[i];}else if(a=="gtp"||a=="piskvork"||a=="yixin"||a=="gomocup")mode=a;else if(a=="--model"){if(++i>=argc)throw std::runtime_error("missing model");m.load(argv[i]);explicitModel=true;}else if(!a.empty()&&a[0]=='-')throw std::runtime_error("unknown flag: "+a);else {m.load(a);explicitModel=true;}}if(!explicitModel){auto p=fs::absolute(argv[0]).parent_path()/"pentaflux.pfx";if(fs::is_regular_file(p))m.load(p);}if(mode=="gtp")return gtp(m);if(mode=="piskvork"||mode=="gomocup"||mode=="yixin")return piskvork(m,mode=="yixin");throw std::runtime_error("unknown protocol: "+mode);}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+#include "bench.hpp"
+void searchRegression(){
+    Model m;Board b;for(int p:{0,3,6,9,120,123,126,129})b.play(p);
+    Search z(b,m,200000);auto initial=z.key;auto mv=b.candidates().front();z.move(mv);if(z.key!=Search::hash(z.s.b))throw std::runtime_error("hash make");z.undo(mv);if(z.key!=initial)throw std::runtime_error("hash undo");z.pass();if(z.key!=Search::hash(z.s.b)||z.s.b.ply!=b.ply)throw std::runtime_error("null hash");z.pass();if(z.key!=initial||z.s.b.a!=b.a)throw std::runtime_error("null restore");
+    Board gap;gap.play(112);gap.play(0);gap.play(114);gap.play(30);if(!Search::tactical(gap,116,1))throw std::runtime_error("gapped threat not detected");
+    int n=z.negamax(5,-1001,-1000,1);if(n< -1000||!z.nullAttempts||!z.nullCuts||z.key!=initial||z.s.b.flipped)throw std::runtime_error("guarded null verification test");
+    Search r(b,m,200000);r.negamax(4,100,101,1,false);if(!r.lmrReductions||r.key!=initial)throw std::runtime_error("LMR regression");
+    SearchOptions base{false,false,false,false,false}, exact{true,true,false,false,true};
+    Board t;for(int p:{112,113,97,127,98,126})t.play(p);Search a(t,m,1000000,0,nullptr,base),c(t,m,1000000,0,nullptr,exact);
+    auto x=a.root(3,nullptr,8),y=c.root(3,nullptr,8);if(a.completedDepth!=3||c.completedDepth!=3||x.size()!=y.size())throw std::runtime_error("PVS depth regression");
+    for(auto& line:x){auto it=std::find_if(y.begin(),y.end(),[&](const auto& q){return q.move==line.move;});if(it==y.end()||it->score!=line.score)throw std::runtime_error("PVS/TT score mismatch");}
+    if(Search::fromTT(Search::toTT(WIN-8,4),2)!=WIN-6||Search::fromTT(Search::toTT(-WIN+8,4),2)!=-WIN+6)throw std::runtime_error("TT mate distance");
+    std::cout<<"Search regression: TT hits "<<c.ttHits<<" | LMR "<<r.lmrReductions<<" | null attempts/cuts "<<z.nullAttempts<<"/"<<z.nullCuts<<" | baseline/optimized nodes "<<a.nodes<<"/"<<c.nodes<<"\n";
+}
+void test(){searchRegression();Model m;std::mt19937 rng(42);for(auto& x:m.value)x=float(int(rng()%1000)-500)/1000;Board b;State s(b,m);std::vector<int> moves;for(int i=0;i<40;++i){auto v=s.b.candidates();int p=v[rng()%v.size()];s.move(p);moves.push_back(p);State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("incremental mismatch");}while(!moves.empty()){s.undo(moves.back());moves.pop_back();State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("undo mismatch");}auto r=parse("PF1 15 2 112 113 2 114 100 111 50");if(r.pv.size()!=2)throw std::runtime_error("bad parser test");Board t;for(int i=0;i<4;++i){t.play(112+i);t.play(15+i);}Search ss(t,m,100);auto pv=ss.root();if(!t.win(pv.front().move,1))throw std::runtime_error("missed mate");std::cout<<"PASS\n";}
+int main(int argc,char**argv){try{Model m;if(argc>1&&std::string(argv[1])=="search-bench")return search_bench(argc,argv);if(argc>1&&std::string(argv[1])=="arena")return league::arena_cli(argc,argv);if(argc>1&&std::string(argv[1])=="promote")return league::promote_cli(argc,argv);if(argc>1&&std::string(argv[1])=="loop")return curriculum::cli(argc,argv);if(argc>1&&std::string(argv[1])=="test"){test();return 0;}if(argc>1&&std::string(argv[1])=="selfplay")return selfplay_cli(argc,argv);if(argc>1&&std::string(argv[1])=="train-mixed")return mixed_cli(argc,argv);if(argc>1&&std::string(argv[1])=="train"){if(argc<4||argc>7)throw std::runtime_error("train DATA MODEL [EPOCHS] [LR] [INIT_MODEL]");if(argc>6)m.load(argv[6]);int epochs=argc>4?std::stoi(argv[4]):3;float lr=argc>5?std::stof(argv[5]):.001f;if(epochs<1||lr<=0||!std::isfinite(lr))throw std::runtime_error("invalid training settings");train(m,argv[2],argv[3],epochs,lr);return 0;}std::string mode="piskvork";bool explicitModel=false;for(int i=1;i<argc;++i){std::string a=argv[i];if(a=="--help"||a=="-h"){std::cout<<"pentaflux [--protocol piskvork|yixin|gtp] [--model FILE]\npentaflux selfplay --model FILE --out DIR [--games N --workers N --nodes N]\npentaflux search-bench [--model FILE --nodes N --positions N]\npentaflux arena --champion FILE --candidate FILE --out DIR\npentaflux promote --champion FILE --candidate FILE --arena DIR --out FILE\npentaflux loop --init FILE --teacher DIR --out DIR\npentaflux train-mixed --teacher DIR --selfplay DIR --init FILE --out FILE [--teacher-ratio F --rows N]\n";return 0;}if(a=="--protocol"||a=="--mode"){if(++i>=argc)throw std::runtime_error("missing protocol");mode=argv[i];}else if(a=="gtp"||a=="piskvork"||a=="yixin"||a=="gomocup")mode=a;else if(a=="--model"){if(++i>=argc)throw std::runtime_error("missing model");m.load(argv[i]);explicitModel=true;}else if(!a.empty()&&a[0]=='-')throw std::runtime_error("unknown flag: "+a);else {m.load(a);explicitModel=true;}}if(!explicitModel){auto p=fs::absolute(argv[0]).parent_path()/"pentaflux.pfx";if(fs::is_regular_file(p))m.load(p);}if(mode=="gtp")return gtp(m);if(mode=="piskvork"||mode=="gomocup"||mode=="yixin")return piskvork(m,mode=="yixin");throw std::runtime_error("unknown protocol: "+mode);}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
