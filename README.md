@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X2 v0.8.0
+# PentaFlux / DPL-X2 v0.8.1
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -73,6 +73,60 @@ nodes, optimized search measured about 141k/150k NPS respectively with
 the two trained models. Those are not matched-strength comparisons,
 Windows measurements, or evidence of an Elo gain. Scalar and AVX2
 regression suites cover both architectures.
+
+## Growing CPU curriculum (v0.8.1)
+
+To scale the data budget with each attempted generation, even when the
+candidate is rejected, use position-target selfplay and proportional
+reanalysis:
+
+```powershell
+.\build\Release\pentaflux.exe loop --init runs/curriculum_v07/initial.pfx --teacher "..\-PentaFlux-TRAINER\runs\teacher003" --out runs/curriculum_v081_growth --architecture x2 --freeze-base 1 --generations 100 --stop-after 3 --selfplay-positions 40000 --selfplay-positions-step 20000 --workers 6 --nodes 2048 --reanalyze-nodes 8192 --reanalyze-ratio 0.5 --reanalyze-min-depth 2 --arena-games 400 --arena-nodes 8192 --rows 100000 --rows-step 20000 --epochs 1 --lr 0.001 --policy-lr 0.0005 --start-teacher 0.90 --end-teacher 0.70 --outcome-weight 0.20 --adaptive-lr 0 --threshold 0.55
+```
+
+| Attempt | Training rows/epoch | Minimum raw selfplay rows | Nominal reanalysis searches |
+| ---: | ---: | ---: | ---: |
+| 1 | 100,000 | 40,000 | ~20,000 |
+| 2 | 120,000 | 60,000 | ~30,000 |
+| 3 | 140,000 | 80,000 | ~40,000 |
+| 10 | 280,000 | 220,000 | ~110,000 |
+| 100 | 2,080,000 | 2,020,000 | ~1,010,000 |
+
+`--rows-step` and `--selfplay-positions-step` add to their respective
+initial budgets per attempted generation. `--max-rows` and
+`--max-selfplay-positions` optionally clamp the growth (default: one
+billion, also bounded by the selfplay game safety limit). For example
+`--max-rows 500000 --max-selfplay-positions 400000` limits later CPU cost.
+Growth of volume is independent of teacher ratio, which by default still
+decreases only after accepted promotions. Sampled training rows can
+repeat positions when a source is smaller than its quota.
+
+Position mode validates complete PF2 games until the row target is met
+or exceeded, so the actual count can be slightly higher. Deterministic
+batches of at most 32 games are scheduled from committed row counts;
+worker scheduling/count does not change which game IDs are selected.
+A safety cap of one million games can be adjusted with
+`--selfplay-max-games N`. Exceeding that cap without reaching the target
+fails rather than claiming success. Choose either fixed `--games` or
+`--selfplay-positions`, not both. Standalone selfplay additionally supports
+`--positions N --max-games N`.
+
+`--reanalyze-ratio 0.5` allocates exactly round(0.5 * actual raw rows)
+search attempts (at least one), with seeded, no-replacement per-shard
+sampling. **Retained** rows can be fewer because of the existing minimum
+depth and played-move quality filters; no fake scores are filled in.
+Do not also specify `--reanalyze-stride`. Standalone reanalysis uses
+`--ratio 0.5` in place of `--stride`. The loop trains and replays
+refined sources, not duplicated raw/refined versions. Budgets count
+validated games and actual search attempts, not an estimate of game length.
+
+Run the same command after interruption, changing only `--workers` or
+`--stop-after` if needed. Existing fixed-budget PFLOOP5/PFSELF4/
+PFREANALYZE2 manifests still work. New growth runs use PFLOOP6,
+position selfplay PFSELF5 and proportional reanalysis PFREANALYZE3;
+use a fresh directory when switching modes. A 100-generation unrestricted
+run means 109 million training rows for one epoch per generation and
+substantial additional searching; no Elo improvement is guaranteed.
 
 ## Search v0.5 and later
 

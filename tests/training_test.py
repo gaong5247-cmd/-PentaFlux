@@ -16,6 +16,61 @@ def fields(line):
     return tuple(prefix),pairs
 
 class Training(unittest.TestCase):
+    def test_growth_and_exact_reanalysis_budget(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);teacher=root/'teacher.pf1';init=root/'first.pfx'
+            teacher.write_text('PF1 15 4 112 113 97 127 2 82 800 114 -600\n')
+            run('train',teacher,init,1,.001)
+            dest=root/'growth'
+            args=['loop','--init',init,'--teacher',teacher,'--out',dest,
+                  '--generations',3,'--selfplay-positions',40,'--selfplay-positions-step',20,
+                  '--max-selfplay-positions',65,'--rows',100,'--rows-step',20,'--max-rows',125,
+                  '--arena-games',4,'--nodes',64,'--arena-nodes',128,'--workers',3,
+                  '--root-width',8,'--depth',2,'--epochs',1,'--start-teacher',.8,'--end-teacher',.8,
+                  '--threshold',1,'--reanalyze-nodes',256,'--reanalyze-ratio',.5,
+                  '--reanalyze-min-depth',1,'--validation-ratio',0]
+            log1=run(*args,'--stop-after',1)
+            self.assertIn('Data budget | train rows 100 | selfplay positions 40',log1)
+            old=(dest/'gen001'/'candidate.pfx').read_bytes()
+            log=run(*args,'--workers',1)
+            self.assertIn('Gen 1 already complete',log)
+            self.assertEqual((dest/'gen001'/'candidate.pfx').read_bytes(),old)
+            for gen,rows,pos in [(1,100,40),(2,120,60),(3,125,65)]:
+                output=log1 if gen==1 else log
+                self.assertIn(f'Data budget | train rows {rows} | selfplay positions {pos}',output)
+                self.assertIn(f'epoch 1 rows {rows}',output)
+                path=dest/f'gen{gen:03}';raw=path/'selfplay';refined=path/'reanalyzed'
+                actual=sum(len(p.read_text().splitlines()) for p in raw.glob('*.pf2'))
+                target=(actual+1)//2
+                retained=sum(len(p.read_text().splitlines()) for p in refined.glob('*.pf2'))
+                self.assertGreaterEqual(actual,pos);self.assertGreater(retained,0)
+                self.assertLessEqual(retained,target)
+                self.assertIn(f'searched budget {target}/{target}',output)
+            run(*args,'--rows-step',21,code=1)
+            run(*args,'--games',2,code=1)
+            run(*args,'--reanalyze-stride',2,code=1)
+            raw=dest/'gen001'/'selfplay';source=dest/'gen001'/'reanalyzed'
+            # Re-run exactly half the positions with different worker counts,
+            # including a missing finished shard. Sample identities and labels
+            # must be byte-identical, not just the total row count.
+            a,b=root/'ratio-a',root/'ratio-b'
+            common=['reanalyze','--model',init,'--input',raw,'--nodes',256,
+                    '--root-width',8,'--ratio',.5,'--min-depth',1,'--seed',42]
+            actual=sum(len(p.read_text().splitlines()) for p in raw.glob('*.pf2'))
+            target=(actual+1)//2
+            self.assertIn(f'{target} newly searched',run(*common,'--out',a,'--workers',3))
+            before={p.name:p.read_bytes() for p in a.glob('*.pf2')}
+            run(*common,'--out',b,'--workers',1)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in b.glob('*.pf2')})
+            self.assertIn('0 newly searched',run(*common,'--out',a,'--workers',2))
+            next(a.glob('*.pf2')).unlink()
+            run(*common,'--out',a,'--workers',2)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in a.glob('*.pf2')})
+            for p in a.glob('*.pf2'):
+                inputs={fields(x)[0] for x in (raw/p.name).read_text().splitlines()}
+                self.assertTrue(all(fields(x)[0] in inputs for x in p.read_text().splitlines()))
+            run(*common,'--out',a,'--ratio',.4,code=1)
+
     def test_x2_upgrade_training_and_loop(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);teacher=root/'teacher.pf1';init=root/'first.pfx'

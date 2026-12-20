@@ -55,6 +55,31 @@ def verify_game(path, limit):
 
 
 class SelfplayTests(unittest.TestCase):
+    def test_position_target_deterministic_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);teacher=root/'teacher.pf1';model=root/'first.pfx'
+            teacher.write_text('PF1 15 2 112 113 2 114 100 111 50\n')
+            run('train',teacher,model,1,.001)
+            args=['selfplay','--model',model,'--positions',123,'--nodes',64,'--root-width',8,
+                  '--depth',2,'--seed',11,'--max-games',100]
+            out=root/'parallel';serial=root/'serial'
+            log=run(*args,'--out',out,'--workers',4)
+            files=sorted(out.glob('*.pf2'))
+            rows=sum(verify_game(p,225)[0] for p in files)
+            self.assertGreaterEqual(rows,123)
+            self.assertIn(f'target 123 | overshoot {rows-123}',log)
+            self.assertEqual([p.name for p in files],[f'game-{i:06}.pf2' for i in range(len(files))])
+            before={p.name:p.read_bytes() for p in files}
+            run(*args,'--out',serial,'--workers',1)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in serial.glob('*.pf2')})
+            files[len(files)//2].unlink()
+            log=run(*args,'--out',out,'--workers',2)
+            self.assertIn(f'{len(files)-1} resumed',log)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in out.glob('*.pf2')})
+            self.assertIn('manifest differs',run(*args,'--out',out,'--positions',124,success=False))
+            run(*args,'--out',root/'conflict','--games',2,success=False)
+            run(*args,'--out',root/'impossible','--max-games',1,'--max-ply',6,success=False)
+
     def test_pipeline(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
