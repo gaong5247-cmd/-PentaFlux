@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X v0.3.0
+# PentaFlux / DPL-X v0.4.0
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -72,9 +72,68 @@ outcomes, the scalar value target blends the search target and actual result;
 unknown outcomes retain only the search target. Policy updates use ranked
 search candidates. `train` also accepts PF2 and mixed-format directories.
 An existing output model is never overwritten by `train-mixed`. The candidate
-must be strength-tested before promotion; this version has no automatic arena,
-champion gate or validation split. Run `python tests/selfplay_test.py PATH_TO_EXE`
+must be strength-tested before promotion; use the arena and loop commands
+below. A held-out training validation split is not yet implemented. Run `python tests/selfplay_test.py PATH_TO_EXE`
 to test the pipeline with a small synthetic model.
+
+## Paired arena, promotion, and automatic training
+
+No external engine, GPU or Python is needed for these commands.
+
+```powershell
+.\build\Release\pentaflux.exe arena --champion first.pfx --candidate candidate001.pfx --out runs/arena001 --games 400 --workers 6 --nodes 2048 --threshold 0.55
+.\build\Release\pentaflux.exe promote --champion first.pfx --candidate candidate001.pfx --arena runs/arena001 --out champion001.pfx
+```
+
+Arena games are freestyle and play until a genuine win or full-board draw.
+Each random, nonterminal opening is used twice, once with the candidate playing
+black, once with the candidate playing white. Both models have identical
+deterministic search budgets. Only the opening is randomized. Six CPU workers
+play independent pairs; the game count must be even. Rerun with the same
+settings and unchanged models to reuse completed pairs; workers can change.
+Pair files contain full game histories and are checked for correct terminal
+results, legal moves and the configured opening before reuse. Use the same
+binary/build and platform for reproducible resume.
+
+Score = (wins + 0.5 * draws) / games, always from the candidate's perspective.
+The gate is score >= threshold (default 0.55; no early stopping). Elo delta =
+400 log10(score / (1-score)); endpoints can be infinite. The conservative
+95% Hoeffding interval treats each opening pair's average score as one
+independent bounded observation; the Elo interval transforms its endpoints.
+It is not a rating against other engines, and the gate does not require the
+confidence interval to exclude 50%. The standalone arena never changes models.
+Promotion validates all pair histories and summary with the arena manifest,
+checks both model fingerprints and only writes a new output model if the gate
+passes (exit 2 if rejected). Existing models are never overwritten.
+
+### Automatic loop
+
+```powershell
+.\build\Release\pentaflux.exe loop --init first.pfx --teacher "..\-PentaFlux-TRAINER\runs\teacher003" --out runs/curriculum001 --generations 100 --games 10000 --workers 6 --nodes 512 --arena-games 400 --arena-nodes 2048 --rows 100000 --epochs 2 --start-teacher 0.85 --end-teacher 0 --threshold 0.55
+```
+
+Each generation runs selfplay with the current champion, trains a candidate
+on the new PF2 data mixed with PF1 teacher rows, then runs an independent
+paired arena. The teacher proportion decreases linearly from 85% in
+generation 1 to 0% in generation 100 (for a one-generation run it stays at
+the start ratio). Training is 100,000 sampled rows per epoch by default,
+not necessarily the whole replay; undersized sources are cycled.
+Every generation keeps its candidate, arena, selfplay and immutable
+champion.pfx, even if the candidate loses. Only a promoted candidate becomes
+the next champion. At full completion the run's root champion.pfx is published.
+
+For a quick smoke run use a different output directory and reduce
+`--generations 2 --games 16 --arena-games 8 --rows 1000 --epochs 1`.
+To pause a real 100-generation run after a specific generation, add
+`--stop-after 1` (or another absolute generation number). Remove or increase
+that flag to continue. After unexpected interruption rerun the same command.
+Completed selfplay games, completed arena pairs, completed candidate files and
+completed generations are reused. Incomplete training restarts from the
+previous champion instead of trying to resume partial SGD updates.
+The manifest binds all substantive training settings, initial model and PF1
+file contents. Do not edit data/settings mid-run or run two processes on the
+same directory. New settings require a new output directory.
+Run `python tests/league_test.py PATH_TO_EXE` for an end-to-end test.
 
 ## Engine protocols
 
@@ -107,5 +166,5 @@ Not yet tournament ready.
 1. Held-out group-level validation and teacher/selfplay target calibration.
 2. Profile training, add packed records, SIMD dispatch, sparse feature caching, and parallel CPU weight updates.
 3. Zobrist hashing, TT/PVS, deeper threat proofs (VCF/VCT), complete tournament time control.
-4. Opening-balanced arena, champion gating and automated selfplay/replay generations.
+4. Longer-term replay across generations, opening suite diversity and statistically stronger promotion experiments.
 5. Quantization and measured old-CPU inference/learning benchmarks.

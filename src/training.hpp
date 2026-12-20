@@ -44,7 +44,7 @@ std::vector<fs::path> datasetPaths(const fs::path& data,const std::string& ext="
 void reportTrain(int ep,const TrainStats& s,std::chrono::steady_clock::time_point start){
     if(!s.count)throw std::runtime_error("empty dataset");
     double secs=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-    std::cout<<"epoch "<<ep<<" rows "<<s.count<<" value_mse "<<s.sq/s.count<<" ranking_pairs "<<s.pairs<<" rows/s "<<s.count/std::max(secs,.001)<<" teacher_rows "<<s.teacher<<" selfplay_rows "<<s.self<<" terminal_target_rows "<<s.outcomes;
+    std::cout<<std::defaultfloat<<std::setprecision(6)<<"epoch "<<ep<<" rows "<<s.count<<" value_mse "<<s.sq/s.count<<" ranking_pairs "<<s.pairs<<" rows/s "<<s.count/std::max(secs,.001)<<" teacher_rows "<<s.teacher<<" selfplay_rows "<<s.self<<" terminal_target_rows "<<s.outcomes;
     if(s.outcomes)std::cout<<" outcome_mse "<<s.outcomeSq/s.outcomes;
     std::cout<<'\n';
 }
