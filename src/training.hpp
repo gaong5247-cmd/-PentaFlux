@@ -26,6 +26,43 @@ Row parse(const std::string& line){
     if(!std::is_sorted(r.pv.begin(),r.pv.end(),descending))std::stable_sort(r.pv.begin(),r.pv.end(),descending);
     return r;
 }
+// PFB1 holds the same teacher labels as PF1. Explicit little-endian
+// decoding keeps it portable, independent of native C++ struct padding.
+struct DatasetReader {
+    std::ifstream file;
+    bool packed=false;
+    void close(){file.close();file.clear();}
+    bool isOpen()const{return file.is_open();}
+    void open(const fs::path& p){
+        close();packed=p.extension()==".pfb";
+        file.open(p,std::ios::binary);
+        if(!file)throw std::runtime_error("cannot open training shard: "+p.string());
+        if(packed){char magic[4]{};file.read(magic,4);if(!file||std::string(magic,4)!="PFB1")throw std::runtime_error("bad PFB1 header");}
+    }
+    unsigned byte(){int v=file.get();if(v==EOF)throw std::runtime_error("truncated PFB1 record");return unsigned(v);}
+    unsigned u16(){unsigned a=byte(),b=byte();return a|(b<<8);}
+    bool next(Row& r){
+        if(!packed){
+            std::string line;
+            while(std::getline(file,line)){if(!line.empty()){r=parse(line);return true;}}
+            if(file.bad())throw std::runtime_error("dataset read error");
+            return false;
+        }
+        int size=file.get();
+        if(size==EOF){if(file.bad())throw std::runtime_error("PFB1 read error");return false;}
+        r=Row{};r.b.n=size;
+        unsigned ply=u16(),n=byte();
+        if((size!=15&&size!=19)||ply>=unsigned(size*size)||!n||n>16)throw std::runtime_error("bad PFB1 row");
+        for(unsigned i=0;i<ply;++i){int m=int(u16());if(!r.b.legal(m)||r.b.win(m,r.b.side()))throw std::runtime_error("bad PFB1 history");r.b.play(m);}
+        std::array<bool,MAX> seen{};
+        for(unsigned i=0;i<n;++i){int m=int(u16()),v=int(u16());if(v>=32768)v-=65536;
+            if(!r.b.legal(m)||seen[m]||v==-30002)throw std::runtime_error("bad PFB1 candidate");
+            seen[m]=true;r.pv.emplace_back(m,v);}
+        auto descending=[](auto a,auto b){return a.second>b.second;};
+        if(!std::is_sorted(r.pv.begin(),r.pv.end(),descending))std::stable_sort(r.pv.begin(),r.pv.end(),descending);
+        return true;
+    }
+};
 struct TrainOptions {
     float lr=.001f, policyLr=.0005f, resultWeight=.35f, policyOutcome=.05f;
     float teacherScale=600.f,selfScale=600.f,temperature=600.f;
@@ -158,7 +195,7 @@ void learnLegacy(Model& m,const Row& r,const TrainOptions& o,TrainStats& stats){
     ++stats.count;if(r.selfplay)++stats.self;else ++stats.teacher;
 }
 std::vector<fs::path> datasetPaths(const fs::path& data,const std::string& ext=""){
-    std::vector<fs::path> paths;auto fits=[&](const fs::path& p){return ext.empty()?(p.extension()==".pf1"||p.extension()==".pf2"):p.extension()==ext;};
+    std::vector<fs::path> paths;auto fits=[&](const fs::path& p){return ext.empty()?(p.extension()==".pf1"||p.extension()==".pf2"||p.extension()==".pfb"):(p.extension()==ext||(ext==".pf1"&&p.extension()==".pfb"));};
     if(fs::is_directory(data)){for(const auto& e:fs::directory_iterator(data))if(e.is_regular_file()&&fits(e.path()))paths.push_back(e.path());}
     else if(fs::is_regular_file(data)&&fits(data))paths.push_back(data);
     std::sort(paths.begin(),paths.end());if(paths.empty())throw std::runtime_error("no data shards: "+data.string());return paths;
@@ -178,8 +215,8 @@ void reportTrain(int ep,const TrainStats& s,std::chrono::steady_clock::time_poin
 void train(Model& m,const fs::path& data,const fs::path& output,int epochs,float lr){
     auto paths=datasetPaths(data);TrainOptions o;o.lr=lr;o.policyLr=lr*.5f;
     for(int ep=0;ep<epochs;++ep){TrainStats stats;auto start=std::chrono::steady_clock::now();
-        for(const auto& p:paths){std::ifstream f(p);if(!f)throw std::runtime_error("cannot read dataset: "+p.string());std::string line;
-            while(std::getline(f,line))learn(m,parse(line),o,stats);}
+        for(const auto& p:paths){DatasetReader f;f.open(p);Row r;
+            while(f.next(r))learn(m,r,o,stats);}
         reportTrain(ep+1,stats,start);m.save(output);
     }
 }
@@ -187,26 +224,25 @@ void train(Model& m,const fs::path& data,const fs::path& output,int epochs,float
 // Never exceed source length without draining a complete pass first.
 struct DatasetStream {
     std::vector<fs::path> files;std::mt19937_64 rng;size_t cursor=0,capacity;
-    std::ifstream file;bool expectedSelf=false;std::vector<std::string> buffer;
+    DatasetReader file;bool expectedSelf=false;std::vector<Row> buffer;
     DatasetStream(std::vector<fs::path> p,uint64_t seed,bool self,size_t cap):files(std::move(p)),rng(seed),capacity(cap),expectedSelf(self){std::shuffle(files.begin(),files.end(),rng);buffer.reserve(capacity);}
-    bool line(std::string& s){
+    bool read(Row& r){
         while(true){
-            if(file.is_open()&&std::getline(file,s)){if(!s.empty())return true;continue;}
-            if(file.bad())throw std::runtime_error("training input read error");
-            file.close();file.clear();if(cursor==files.size())return false;
-            file.open(files[cursor++]);if(!file)throw std::runtime_error("cannot open training shard");
+            if(file.isOpen()&&file.next(r)){if(r.selfplay!=expectedSelf)throw std::runtime_error("wrong dataset source type");return true;}
+            file.close();if(cursor==files.size())return false;
+            file.open(files[cursor++]);
         }
     }
     void fill(){
-        if(cursor==files.size()&&!file.is_open()){cursor=0;std::shuffle(files.begin(),files.end(),rng);}
-        std::string s;while(buffer.size()<capacity&&line(s))buffer.push_back(std::move(s));
+        if(cursor==files.size()&&!file.isOpen()){cursor=0;std::shuffle(files.begin(),files.end(),rng);}
+        Row r;while(buffer.size()<capacity&&read(r))buffer.push_back(std::move(r));
         if(buffer.empty())throw std::runtime_error("empty dataset source");
     }
     Row next(){
         if(buffer.empty())fill();
         size_t i=std::uniform_int_distribution<size_t>(0,buffer.size()-1)(rng);
-        auto r=parse(buffer[i]);if(r.selfplay!=expectedSelf)throw std::runtime_error("wrong dataset source type");
-        std::string s;if(line(s))buffer[i]=std::move(s);else{buffer[i]=std::move(buffer.back());buffer.pop_back();}
+        Row r=std::move(buffer[i]),replacement;
+        if(read(replacement))buffer[i]=std::move(replacement);else{if(i!=buffer.size()-1)buffer[i]=std::move(buffer.back());buffer.pop_back();}
         return r;
     }
 };
@@ -229,8 +265,8 @@ Split splitDataset(const fs::path& data,const std::string& ext,float ratio){
 void assess(Model& m,const std::vector<fs::path>& files,const TrainOptions& opt,int ep,uint64_t cap,const char* name){
     if(files.empty()||!cap)return;
     TrainStats stats;auto start=std::chrono::steady_clock::now();
-    for(auto& p:files){std::ifstream f(p);if(!f)throw std::runtime_error("cannot read validation shard");std::string s;
-        while(stats.count<cap&&std::getline(f,s)){if(!s.empty())learn(m,parse(s),opt,stats,false);}
+    for(auto& p:files){DatasetReader f;f.open(p);Row r;
+        while(stats.count<cap&&f.next(r))learn(m,r,opt,stats,false);
         if(stats.count>=cap)break;
     }
     if(stats.count)reportTrain(ep,stats,start,0,name);

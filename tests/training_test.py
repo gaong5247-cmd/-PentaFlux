@@ -1,5 +1,5 @@
 """Trainer integration: split/replay quotas, read-only validation, reanalysis, resume."""
-import subprocess, sys, tempfile, unittest, re
+import subprocess, sys, tempfile, unittest, re, struct
 from pathlib import Path
 EXE = str(Path(sys.argv.pop(1)).resolve())
 
@@ -16,6 +16,42 @@ def fields(line):
     return tuple(prefix),pairs
 
 class Training(unittest.TestCase):
+    def test_packed_teacher_equivalence_and_truncation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);txt=root/'teacher.pf1';binary=root/'teacher.pfb'
+            a='PF1 15 2 112 113 2 114 100 111 -50\n'
+            b='PF1 19 3 180 181 182 1 183 -200\n'
+            txt.write_text((a+b)*12)
+            one=struct.pack('<BHBHHHhHh',15,2,2,112,113,114,100,111,-50)
+            two=struct.pack('<BHBHHHHh',19,3,1,180,181,182,183,-200)
+            data=b'PFB1'+(one+two)*12
+            binary.write_bytes(data)
+            init=root/'init.pfx';pfx=root/'packed.pfx'
+            run('train',txt,init,2,.001);run('train',binary,pfx,2,.001)
+            self.assertEqual(init.read_bytes(),pfx.read_bytes())
+            args=['train-mixed','--init',init,'--teacher-ratio',1,'--rows',60,
+                  '--epochs',2,'--validation-ratio',0,'--shuffle-buffer',8]
+            a=root/'mixed-text.pfx';b=root/'mixed-packed.pfx'
+            run(*args,'--teacher',txt,'--out',a)
+            run(*args,'--teacher',binary,'--out',b)
+            self.assertEqual(a.read_bytes(),b.read_bytes())
+            # Exercise teacher-directory discovery and mixed text/packed shards.
+            ds=root/'both';ds.mkdir()
+            (ds/'a.pfb').write_bytes(data);(ds/'b.pf1').write_text(txt.read_text())
+            run(*args,'--teacher',ds,'--out',root/'both.pfx')
+            dest=root/'packed-loop'
+            loop_args=['loop','--init',init,'--teacher',binary,'--out',dest,
+                       '--generations',1,'--games',4,'--arena-games',4,'--nodes',64,
+                       '--arena-nodes',128,'--workers',2,'--depth',2,'--root-width',8,
+                       '--rows',40,'--epochs',1,'--start-teacher',.8,'--end-teacher',.8,
+                       '--validation-ratio',0,'--threshold',1]
+            run(*loop_args)
+            before=(dest/'gen001'/'candidate.pfx').read_bytes()
+            self.assertIn('Gen 1 already complete',run(*loop_args))
+            self.assertEqual(before,(dest/'gen001'/'candidate.pfx').read_bytes())
+            for idx,bad in enumerate([b'nope',data[:-1],b'PFB1'+struct.pack('<BHBHh',15,0,1,999,0)]):
+                binary.write_bytes(bad)
+                run('train',binary,root/f'bad{idx}.pfx',1,.001,code=1)
     def test_growth_and_exact_reanalysis_budget(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);teacher=root/'teacher.pf1';init=root/'first.pfx'

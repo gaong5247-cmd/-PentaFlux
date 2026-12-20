@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X2 v0.8.2
+# PentaFlux / DPL-X2 v0.8.3
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -8,6 +8,34 @@ Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse
 - Sparse supervised SGD, side-to-move teacher-score regression and candidate pair ranking. Current trainer is streaming and single-threaded; it is a baseline, not a measured throughput claim.
 - Portable scalar baseline and compile-time AVX2 gather kernel. The AVX2 artifact must only run on AVX2-capable CPUs; runtime dispatch is future work.
 - Node-limited iterative-deepening alpha-beta, immediate win/block detection, Zobrist TT, interior PVS, killer/history ordering, guarded LMR and verified null-move pruning. A selective 12-move interior beam makes this a prototype, not a complete tactical proof search.
+
+## GENSFEN-style packed teacher data (v0.8.3)
+
+The engine reads native binary `.pfb` (PFB1) teacher shards directly anywhere
+PF1 is accepted: `train`, `train-mixed --teacher`, and `loop --teacher`.
+Existing PF1/PF2 text, PFX1/PFX2 models, and model paths are unchanged.
+A teacher directory may contain either or both formats (do not duplicate the
+same data in both). Single-candidate records train value only; ranking
+gradients require multiple candidates with meaningful score differences.
+
+PFB1 is a 4-byte ASCII magic `PFB1` followed by variable-length records:
+`size:u8, ply:u16, count:u8, history:u16[ply], (move:u16,score:i16)[count]`.
+All multibyte fields are little endian; board size 15/19, count 1–16.
+Scores retain Rapfi's native side-to-move semantics, not WDL or outcomes.
+No padding or text parsing is needed. Binary readers reject malformed,
+truncated or illegal records. The existing whole-shard validation split and
+resume fingerprints also work with packed shards.
+
+Example (generate shards in the TRAINER repo first):
+
+```powershell
+.\build\Release\pentaflux.exe train "..\-PentaFlux-TRAINER\runs\gensfen_smoke" gensfen_first.pfx 3 0.001
+```
+
+The new mixed budget is a throughput/quality experiment, not a strength
+guarantee. Test held-out score accuracy and paired arena results against
+fixed-budget teacher data at equal generation wall time.
+
 
 ## DPL-X2 sparse residual architecture (v0.8)
 
