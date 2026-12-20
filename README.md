@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X v0.5.0
+# PentaFlux / DPL-X v0.6.0
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -9,7 +9,7 @@ Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse
 - Portable scalar baseline and compile-time AVX2 gather kernel. The AVX2 artifact must only run on AVX2-capable CPUs; runtime dispatch is future work.
 - Node-limited iterative-deepening alpha-beta, immediate win/block detection, Zobrist TT, interior PVS, killer/history ordering, guarded LMR and verified null-move pruning. A selective 12-move interior beam makes this a prototype, not a complete tactical proof search.
 
-## Search v0.5
+## Search v0.5 and later
 
 - Incremental Zobrist keys include board size, stone colors and side to move.
   A private direct-mapped TT is allocated per search (64–65,536 entries,
@@ -35,10 +35,45 @@ Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse
 
 Existing PFX1 weights and PF1/PF2 datasets are compatible. Search behavior
 has changed, so selfplay, arena and curriculum manifests are versioned:
-finish any incomplete v0.4 run using its old executable, then start a new
-output directory with the last completed champion. Completed v0.4 arenas
-can still be used by standalone promotion. Do not reuse a v0.4 run
-directory for v0.5 search. TT is search-local, not a configurable GUI hash.
+finish incomplete older runs using their original executable, then start a
+new output directory with the last completed champion. Completed v0.4/v0.5
+arenas can still be used by standalone promotion. Do not reuse an old
+run directory for v0.6 search. TT is search-local, not a configurable GUI hash.
+
+## VCF / VCT proof stage (v0.6)
+
+- VCF (victory by continuous fours) searches attacker moves that create
+  immediate winning squares, follows forced blocks, and proves a win when
+  two distinct winning squares remain and the defender cannot win first.
+  Both straight and gapped threats are recognized.
+- VCT (victory by continuous threats) additionally searches selected
+  three-threat moves that can create a double winning threat on a follow-up.
+  At these defender AND nodes it explicitly checks **every legal reply**.
+  An attack is reported as proven only when every required defensive branch
+  has a valid continuation. Candidate selection and depth limits make both
+  solvers incomplete: UNKNOWN means no proof found, not no forced win.
+- An opponent immediate win is checked before an attacker expands threats.
+  Root blocklists are honored. Proof search is root-only; the standard
+  alpha-beta engine handles unresolved positions and defensive play.
+- Proof nodes count against the same per-move search budget. VCF uses up to
+  1/8 of the node budget (maximum 512 proof nodes, 13 plies); VCT is enabled
+  at >= 2048 nodes, uses up to 1/4 (maximum 2048 proof nodes, 9 plies).
+  The initial ordinary root pass retains a node reserve. Cancellation
+  and time limits are observed during proof search. On proof success the
+  root emits a winning score and a representative legal line; the proof
+  stage can be more selective in its returned MultiPV candidates.
+- Standalone analysis supports larger budgets, configurable proof depth,
+  and reports a representative line, never a fictional mate when exhausted.
+
+```powershell
+.\build\Release\pentaflux.exe threat --moves 111,110,112,0,113,14,84,210,99,224 --mode vcf --depth 5 --nodes 10000
+.\build\Release\pentaflux.exe threat --moves 111,0,113,14,97,210,127,224 --mode vct --depth 5 --nodes 10000
+```
+
+Input is alternating black/white move history, zero-based row-major cell
+indices (x + size*y). The first example is a five-ply VCF; the second is
+a five-ply VCT where a VCF-only search reports UNKNOWN. Both run without
+a learned model. Freestyle rules only.
 
 ## Build
 
@@ -196,6 +231,6 @@ Not yet tournament ready.
 
 1. Held-out group-level validation and teacher/selfplay target calibration.
 2. Profile training, add packed records, SIMD dispatch, sparse feature caching, and parallel CPU weight updates.
-3. Deeper threat proofs (VCF/VCT), ablation and external arena validation, complete tournament time control.
+3. Deeper/interior threat proof integration, defensive threat analysis, ablation and external arena validation, complete tournament time control.
 4. Longer-term replay across generations, opening suite diversity and statistically stronger promotion experiments.
 5. Quantization and measured old-CPU inference/learning benchmarks.

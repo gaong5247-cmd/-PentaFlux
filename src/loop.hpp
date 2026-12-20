@@ -18,7 +18,7 @@ std::string teacherSignature(const Config& c){
     return o.str();
 }
 std::string manifest(const Config& c){
-    std::ostringstream o;o<<"PFLOOP2\ninitial "<<sp::fingerprint(c.initial)<<"\nteacher "<<teacherSignature(c)
+    std::ostringstream o;o<<"PFLOOP3\ninitial "<<sp::fingerprint(c.initial)<<"\nteacher "<<teacherSignature(c)
       <<"\ngenerations "<<c.generations<<"\ngames "<<c.games<<"\narena_games "<<c.arenaGames
       <<"\nsize "<<c.size<<"\ndepth "<<c.depth<<"\nwidth "<<c.width<<"\nnodes "<<c.nodes<<"\narena_nodes "<<c.arenaNodes
       <<"\nrows "<<c.rows<<"\nepochs "<<c.epochs<<"\nseed "<<c.seed<<"\nstart_teacher "<<number(c.startTeacher)

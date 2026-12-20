@@ -2,7 +2,7 @@
 
 namespace proto {
 using U64=uint64_t;
-constexpr const char* VERSION="0.5.0";
+constexpr const char* VERSION="0.6.0";
 std::string upper(std::string s){for(char& c:s)c=char(std::toupper(static_cast<unsigned char>(c)));return s;}
 std::string lower(std::string s){for(char& c:s)c=char(std::tolower(static_cast<unsigned char>(c)));return s;}
 std::string trim(std::string s){auto a=s.find_first_not_of(" \t\r\n");if(a==std::string::npos)return {};return s.substr(a,s.find_last_not_of(" \t\r\n")-a+1);}
@@ -53,7 +53,7 @@ int piskvork(Model& model,bool yixin){using namespace proto;Game g;Limits limits
         else if(cmd=="ABOUT")std::cout<<"name=\"PentaFlux\", version=\""<<VERSION<<"\", author=\"PentaFlux\", country=\"KR\"\n";
         else if(cmd=="INFO"){std::string k=upper(getWord(in));if(k=="RULE"){supported=getInt(in)==0;if(!supported)fail("only freestyle rule 0 supported");}else if(k=="MAX_NODE")limits.nodeLimit=getNum(in);else if(k=="MAX_DEPTH")limits.depth=std::clamp(getInt(in),1,30);else if(k=="START_DEPTH"){(void)getInt(in);}else if(k=="SHOW_DETAIL")limits.detail=std::clamp(getInt(in),0,3);else if(k=="TIMEOUT_TURN")limits.turnMs=getNum(in);else if(k=="TIMEOUT_MATCH")limits.matchMs=getNum(in);else if(k=="TIME_LEFT"){limits.timeLeftMs=getNum(in);limits.timeLeftSet=limits.timeLeftMs!=2147483647;}else if(k=="THREAD_NUM"){if(getNum(in)!=1)std::cout<<"MESSAGE only one search thread implemented\n";}else if(k=="MAX_MEMORY"||k=="HASH_SIZE"||k=="CAUTION_FACTOR"||k=="PONDERING"||k=="USEDATABASE")std::cout<<"MESSAGE option not implemented: "<<k<<'\n';}
         else if(cmd=="YXSHOWINFO"){yixin=true;std::cout<<"MESSAGE PentaFlux "<<VERSION<<"\nMESSAGE INFO MAX_THREAD_NUM 1\nMESSAGE INFO MAX_HASH_SIZE 0\n";}
-        else if(cmd=="YXHASHCLEAR"||cmd=="YXSHOWHASHUSAGE")std::cout<<"MESSAGE transposition table not implemented\n";
+        else if(cmd=="YXHASHCLEAR"||cmd=="YXSHOWHASHUSAGE")std::cout<<"MESSAGE search-local transposition table; no persistent hash\n";
         else if(cmd=="BOARD"||cmd=="YXBOARD"){auto rows=blockLines(std::cin);require(started,"game not started");require(supported,"only freestyle rule 0 supported");g=loadBoard(rows,g.b.n,cmd=="YXBOARD");if(cmd=="BOARD")answer();else yixin=true;}
         else if(cmd=="YXBLOCK"||cmd=="YXBLOCKUNDO"){auto rows=blockLines(std::cin);require(started,"game not started");auto copy=blocked;for(const auto& r:rows)copy[xy(r,g.b.n)]=cmd=="YXBLOCK";blocked=copy;}
         else if(cmd=="YXBLOCKRESET")blocked.fill(false);

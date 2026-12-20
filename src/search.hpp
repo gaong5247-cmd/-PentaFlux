@@ -2,7 +2,7 @@
 // Native selective Gomoku search. Root MultiPV scores retain full windows;
 // pruning and reductions are restricted to interior nodes.
 struct RootLine { int move=0, score=0; std::vector<int> pv; uint64_t nodes=0; };
-struct SearchOptions {bool tt=true,pvs=true,lmr=true,nullMove=true,ordering=true;};
+struct SearchOptions {bool tt=true,pvs=true,lmr=true,nullMove=true,ordering=true,threats=true;};
 struct Search {
     using Clock=std::chrono::steady_clock;
     enum Bound:uint8_t{EMPTY,EXACT,LOWER,UPPER};
@@ -13,7 +13,7 @@ struct Search {
     std::array<std::array<int,2>,32> killers{};
     std::array<std::array<int,MAX>,2> history{};
     std::vector<Entry> tt;uint64_t key=0;
-    SearchOptions opt;uint64_t ttHits=0,ttCuts=0,pvsResearch=0,lmrReductions=0,nullAttempts=0,nullCuts=0;
+    SearchOptions opt;uint64_t ttHits=0,ttCuts=0,pvsResearch=0,lmrReductions=0,nullAttempts=0,nullCuts=0,vcfNodes=0,vctNodes=0,vcfWins=0,vctWins=0;
     static uint64_t mix(uint64_t x){x+=0x9e3779b97f4a7c15ULL;x=(x^(x>>30))*0xbf58476d1ce4e5b9ULL;x=(x^(x>>27))*0x94d049bb133111ebULL;return x^(x>>31);}
     static const auto& keys(){
         static const auto a=[](){std::array<std::array<uint64_t,2>,MAX> k{};for(int i=0;i<MAX;++i)for(int c=0;c<2;++c)k[i][c]=mix(uint64_t(2*i+c));return k;}();return a;
@@ -118,6 +118,22 @@ struct Search {
     }
     std::vector<RootLine> root(int maxdepth=6,const std::array<bool,MAX>* blocked=nullptr,int maxRootMoves=0){
         auto moves=order(blocked);if(maxRootMoves>0&&moves.size()>size_t(maxRootMoves))moves.resize(maxRootMoves);if(moves.empty())return {};std::vector<RootLine> result={{moves[0],s.eval(),{moves[0]},0}};
+        // Reserve enough nodes for the initial full-window root pass.
+        // At 512-node selfplay budgets only VCF runs; VCT gets a bounded
+        // allocation on larger searches. Proof nodes count against the
+        // same total node limit; unresolved attempts never set a mate score.
+        if(opt.threats&&!s.b.win(moves[0],s.b.side())&&limit>uint64_t(moves.size()+8)&&!stop()){
+            uint64_t reserve=uint64_t(moves.size()+1),budget=std::min<uint64_t>(512,std::min(limit/8,limit-reserve));
+            if(budget>=8&&threat::plausible(s.b,4)){
+                threat::Solver solver(s.b,budget,deadline,cancel);auto p=solver.attack(13,false,blocked);nodes+=solver.nodes;vcfNodes+=solver.nodes;
+                if(p.won){++vcfWins;completedDepth=1;return {{p.pv.front(),WIN-int(p.pv.size())+1,std::move(p.pv),solver.nodes}};}
+            }
+            if(limit>=2048&&!stop()&&limit-nodes>reserve&&threat::plausible(s.b,3)){
+                budget=std::min<uint64_t>(2048,std::min(limit/4,limit-nodes-reserve));
+                threat::Solver solver(s.b,budget,deadline,cancel);auto p=solver.attack(9,true,blocked);nodes+=solver.nodes;vctNodes+=solver.nodes;
+                if(p.won){++vctWins;completedDepth=1;return {{p.pv.front(),WIN-int(p.pv.size())+1,std::move(p.pv),solver.nodes}};}
+            }
+        }
         maxdepth=std::clamp(maxdepth,1,30);
         for(int d=1;d<=maxdepth&&!stop();++d){std::vector<RootLine> r;for(int m:moves){auto before=nodes;int c=s.b.side();if(s.b.win(m,c)){r={{m,WIN,{m},0}};break;}move(m);int sc=-negamax(d-1,-WIN,WIN,1);undo(m);if(stopped)break;RootLine l{m,sc,{m},nodes-before};for(int j=0;j<lengths[1];++j)l.pv.push_back(pv[1][j]);r.push_back(std::move(l));}if(stopped)break;std::stable_sort(r.begin(),r.end(),[](const auto& a,const auto& b){return a.score>b.score;});if(!r.empty()){completedDepth=d;result=std::move(r);moves.clear();for(const auto& p:result)moves.push_back(p.move);if(result[0].score>=WIN-30)break;}}
         return result;

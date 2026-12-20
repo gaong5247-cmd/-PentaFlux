@@ -40,7 +40,7 @@ void validate(const Config& c){
 }
 std::string manifest(const Config& c){
     std::ostringstream s;
-    s<<"PFARENA2 "<<sp::fingerprint(c.champion)<<' '<<sp::fingerprint(c.candidate)<<' '
+    s<<"PFARENA3 "<<sp::fingerprint(c.champion)<<' '<<sp::fingerprint(c.candidate)<<' '
      <<c.games<<' '<<c.size<<' '<<c.depth<<' '<<c.width<<' '<<c.openingMin<<' '<<c.openingMax<<' '
      <<c.nodes<<' '<<c.seed<<' '<<std::setprecision(9)<<c.threshold<<'\n';
     return s.str();
@@ -49,7 +49,7 @@ Config loadManifest(const fs::path& dir,const fs::path& champion,const fs::path&
     Config c;c.out=dir;c.champion=champion;c.candidate=candidate;
     std::istringstream in(readText(dir/"manifest.txt"));std::string tag,extra;uint64_t h1,h2;
     if(!(in>>tag>>h1>>h2>>c.games>>c.size>>c.depth>>c.width>>c.openingMin>>c.openingMax>>c.nodes>>c.seed>>c.threshold)||
-       (tag!="PFARENA1"&&tag!="PFARENA2")||(in>>extra)||c.games>1000000||c.depth<1||c.depth>30||c.width<1||c.width>MAX||
+       (tag!="PFARENA1"&&tag!="PFARENA2"&&tag!="PFARENA3")||(in>>extra)||c.games>1000000||c.depth<1||c.depth>30||c.width<1||c.width>MAX||
        c.openingMin<0||c.openingMax>8||!std::isfinite(c.threshold)||c.threshold<.5f||c.threshold>1.f)
         throw std::runtime_error("invalid arena manifest");
     validate(c);

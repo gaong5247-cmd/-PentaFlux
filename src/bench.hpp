@@ -9,12 +9,12 @@ int search_bench(int argc,char** argv){
     Model model;if(!path.empty())model.load(path);std::mt19937_64 rng(seed);std::vector<Board> boards;
     for(int i=0;i<positions;++i){Board b;int length=8+int(rng()%7);for(int k=0;k<length;++k){auto moves=b.candidates();moves.erase(std::remove_if(moves.begin(),moves.end(),[&](int m){return b.win(m,b.side());}),moves.end());b.play(moves[rng()%moves.size()]);}boards.push_back(b);}
     for(int mode=0;mode<2;++mode){
-        SearchOptions opts=mode?SearchOptions{}:SearchOptions{false,false,false,false,false};
-        uint64_t total=0,hits=0,cuts=0,research=0,lmr=0,nulls=0,ncut=0;double depths=0;auto start=Search::Clock::now();
-        for(auto& b:boards){Search s(b,model,nodes,0,nullptr,opts);s.root(depth,nullptr,width);total+=s.nodes;depths+=s.completedDepth;hits+=s.ttHits;cuts+=s.ttCuts;research+=s.pvsResearch;lmr+=s.lmrReductions;nulls+=s.nullAttempts;ncut+=s.nullCuts;}
+        SearchOptions opts=mode?SearchOptions{}:SearchOptions{false,false,false,false,false,false};
+        uint64_t total=0,hits=0,cuts=0,research=0,lmr=0,nulls=0,ncut=0,vcfn=0,vctn=0,vcfw=0,vctw=0;double depths=0;auto start=Search::Clock::now();
+        for(auto& b:boards){Search s(b,model,nodes,0,nullptr,opts);s.root(depth,nullptr,width);total+=s.nodes;depths+=s.completedDepth;hits+=s.ttHits;cuts+=s.ttCuts;research+=s.pvsResearch;lmr+=s.lmrReductions;nulls+=s.nullAttempts;ncut+=s.nullCuts;vcfn+=s.vcfNodes;vctn+=s.vctNodes;vcfw+=s.vcfWins;vctw+=s.vctWins;}
         double sec=std::max(.000001,std::chrono::duration<double>(Search::Clock::now()-start).count());
         std::cout<<std::fixed<<std::setprecision(3)<<(mode?"optimized":"baseline")<<" positions "<<positions<<" nodes "<<total
                  <<" seconds "<<sec<<" nps "<<total/sec<<" mean_depth "<<depths/positions<<" tt_hits "<<hits<<" tt_cuts "<<cuts
-                 <<" pvs_research "<<research<<" lmr "<<lmr<<" null_attempts "<<nulls<<" null_cuts "<<ncut<<'\n';
+                 <<" pvs_research "<<research<<" lmr "<<lmr<<" null_attempts "<<nulls<<" null_cuts "<<ncut<<" vcf_nodes "<<vcfn<<" vcf_wins "<<vcfw<<" vct_nodes "<<vctn<<" vct_wins "<<vctw<<'\n';
     }return 0;
 }
