@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X2 v0.8.1
+# PentaFlux / DPL-X2 v0.8.2
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -73,6 +73,62 @@ nodes, optimized search measured about 141k/150k NPS respectively with
 the two trained models. Those are not matched-strength comparisons,
 Windows measurements, or evidence of an Elo gain. Scalar and AVX2
 regression suites cover both architectures.
+
+## Dual promotion / gradual progression (v0.8.2)
+
+Opt in with `--promotion dual` to separate the current training lineage
+(`latest.pfx`) from the official best-tested model (`champion.pfx`).
+The original strict mode is still the default and unchanged.
+
+Every candidate plays paired games against the previous **latest**:
+
+| Candidate score vs latest | Default action |
+| --- | --- |
+| < 47% | Reject, keep previous latest |
+| 47% to < 50% | Run 400 additional games on independently seeded openings; retain if pooled score reaches 50% |
+| 50% to < 55% | Accept as the next latest, official champion unchanged unless periodic comparison passes |
+| >= 55% | Accept as latest and qualify for official promotion evaluation |
+
+The official model changes only on a >=55% score **against the actual
+official champion**. Strong local wins can reuse their arena if the
+previous latest and official champion are identical; otherwise they trigger
+a separate official match. Every five attempted generations (and at the
+last planned generation), the surviving latest is tested against the
+official champion if they differ. If that head-to-head score is below 47%,
+another independently seeded paired match confirms the regression. A
+pooled score below 47% rolls the exploratory lineage back to the official
+champion. Identical models never require a redundant official match.
+
+The thresholds are configurable via `--latest-threshold 0.50`,
+`--reject-threshold 0.47`, `--threshold 0.55`, `--retry-games 400`, and
+`--champion-every 5`. Retries pool actual win/draw/loss counts, not rounded
+percentages. Arena logs still report paired score uncertainty. These
+thresholds are **heuristics**, not statistical proof of improvement:
+accepting ties and near-ties can drift, and a 47% result alone is not strong
+evidence of regression. The protected champion and periodic comparisons
+reduce that risk but do not guarantee monotonic Elo.
+
+Example with growing data budgets:
+
+```powershell
+.\build\Release\pentaflux.exe loop --init runs/curriculum_v07/initial.pfx --teacher "..\-PentaFlux-TRAINER\runs\teacher003" --out runs/curriculum_v082_dual --promotion dual --latest-threshold 0.50 --reject-threshold 0.47 --retry-games 400 --champion-every 5 --architecture x2 --freeze-base 1 --generations 100 --stop-after 5 --selfplay-positions 40000 --selfplay-positions-step 20000 --workers 6 --nodes 2048 --reanalyze-nodes 8192 --reanalyze-ratio 0.5 --reanalyze-min-depth 2 --arena-games 400 --arena-nodes 8192 --rows 100000 --rows-step 20000 --epochs 1 --lr 0.001 --policy-lr 0.0005 --start-teacher 0.90 --end-teacher 0.70 --outcome-weight 0.20 --adaptive-lr 0 --threshold 0.55
+```
+
+Both selfplay and reanalysis use latest, and training starts from latest.
+The teacher ratio's accepted-generation schedule and adaptive LR count
+retained latest updates, not official promotions. Rollback counts as a
+rejection. Rejected candidates remain on disk for reproducibility but
+are not used as next-generation models.
+
+Each generation retains immutable `candidate.pfx`, `latest.pfx`,
+`champion.pfx`, `arena`, any retry/official arenas, and a PFGEN2 record
+binding both model lineages and all used summaries. Root `latest.pfx` and
+`champion.pfx` are refreshed after every completed generation, and repaired
+on resume; use the official model to play rated games. Interrupted stages
+reuse completed pairs. Completed generations validate their recorded
+summaries and fingerprints without replaying the games. Dual mode uses
+a new PFLOOP7 run manifest; choose a fresh output directory when switching
+from strict mode. Earlier fixed/growing strict runs remain resumable.
 
 ## Growing CPU curriculum (v0.8.1)
 
