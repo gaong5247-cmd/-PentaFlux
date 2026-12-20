@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X v0.2.0
+# PentaFlux / DPL-X v0.3.0
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -28,6 +28,54 @@ For an AVX2-specific artifact add `-DPF_AVX2=ON` using a different build directo
 
 For Linux use `./build/pentaflux` (actual path depends on generator). A final optional argument to `train` loads an initial model before continuing. Output is an FP32 native-endian PFX1 file (not yet a portable quantized format). `pentaflux test` exercises incremental make/unmake, parser, and immediate tactical search. Running with no model starts with zero learned weights and the hand-crafted tactical ordering.
 
+## CPU selfplay and replay training
+
+Use a trained PFX1 network. Each worker plays independent games with the same
+read-only DPL-X weights; no GPU, teacher engine, or Python runtime is required.
+
+```powershell
+.\build\Release\pentaflux.exe selfplay --model first.pfx --out runs/selfplay-smoke --games 8 --workers 6 --nodes 128 --root-width 12 --depth 4
+.\build\Release\pentaflux.exe selfplay --model first.pfx --out runs/gen001 --games 64 --workers 6 --nodes 512 --root-width 24 --seed 42
+```
+
+- A node budget is per move, and each game uses one CPU worker. Progress reports
+  completed games, validated positions, searched positions/sec, nodes/sec and
+  black/white/draw/capped counts; incomplete games are not yet saved.
+- By default, 2–6 nonterminal randomized opening moves diversify games; until
+  ply 16, play samples from the top four root moves according to score and
+  temperature (150 score units). Immediate wins and forced single moves are
+  deterministic. Later moves pick the best searched line.
+- Full games play to a freestyle five-or-more win or full-board draw. Explicit
+  `--max-ply` caps a game; capped games without a terminal result have unknown
+  outcome, not a fabricated draw. `--size 19` enables 19x19 boards.
+- Each completed game is a separate atomically published `.pf2` file. Rerun
+  the same command to resume; a different worker count is allowed. The manifest
+  protects against accidentally mixing different model weights/search settings.
+  Use a fresh output directory for each new generation or settings change.
+  Do not run multiple processes against the same output directory.
+- PF2 line format: `PF2 size game_id outcome ply history... played count move score ...`.
+  The outcome is relative to the side to move: -1 loss, 0 draw, +1 win, 2 unknown.
+  Only searched positions are recorded, not the randomized opening moves.
+  Search scores are clipped to ±10000 for training and represent search
+  estimates, not calibrated win probabilities.
+
+Mixed replay training can continue from the original model while keeping it intact:
+
+```powershell
+.\build\Release\pentaflux.exe train-mixed --teacher "..\-PentaFlux-TRAINER\runs\teacher003" --selfplay runs\gen001 --init first.pfx --out candidate001.pfx --teacher-ratio 0.85 --rows 10000 --epochs 2 --lr 0.001 --outcome-weight 0.35
+```
+
+Each epoch randomly interleaves exactly the requested proportions of PF1
+teacher and PF2 selfplay samples (rounded to whole rows). Shards are shuffled
+and streamed; if a source is smaller than the quota, it is replayed. For known
+outcomes, the scalar value target blends the search target and actual result;
+unknown outcomes retain only the search target. Policy updates use ranked
+search candidates. `train` also accepts PF2 and mixed-format directories.
+An existing output model is never overwritten by `train-mixed`. The candidate
+must be strength-tested before promotion; this version has no automatic arena,
+champion gate or validation split. Run `python tests/selfplay_test.py PATH_TO_EXE`
+to test the pipeline with a small synthetic model.
+
 ## Engine protocols
 
 The default is Piskvork/Gomocup. Explicit modes share the same board/search/model:
@@ -56,8 +104,8 @@ Not yet tournament ready.
 
 ## Next milestones
 
-1. Real Rapfi teacher smoke run and held-out group-level validation.
+1. Held-out group-level validation and teacher/selfplay target calibration.
 2. Profile training, add packed records, SIMD dispatch, sparse feature caching, and parallel CPU weight updates.
 3. Zobrist hashing, TT/PVS, deeper threat proofs (VCF/VCT), complete tournament time control.
-4. Independent PentaFlux self-play with terminal outcomes, replay mixing and champion gating. The current PF1 teacher pipeline is not yet an RL implementation.
+4. Opening-balanced arena, champion gating and automated selfplay/replay generations.
 5. Quantization and measured old-CPU inference/learning benchmarks.
