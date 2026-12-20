@@ -1,0 +1,4 @@
+/build*/
+*.pfx
+*.pf1
+*.exe
