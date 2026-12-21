@@ -70,7 +70,7 @@ int cli(int argc,char** argv){
         uint64_t cumulative=0;for(auto& s:selections){uint64_t before=cumulative*target/totalRows;cumulative+=s.rows;s.quota=cumulative*target/totalRows-before;}
         std::cout<<"Reanalysis target "<<target<<" searched positions of "<<totalRows<<" source rows (retained count may be lower)\n"<<std::flush;
     }
-    std::ostringstream manifest;manifest<<(c.ratio?"PFREANALYZE3 ":"PFREANALYZE2 ")<<sp::fingerprint(c.model)<<' '<<c.nodes<<' '<<c.depth<<' '<<c.width<<' '<<c.top<<' '<<c.stride<<' '<<c.minDepth<<'\n';
+    std::ostringstream manifest;manifest<<(c.ratio?"PFREANALYZE5 ":"PFREANALYZE4 ")<<sp::fingerprint(c.model)<<' '<<c.nodes<<' '<<c.depth<<' '<<c.width<<' '<<c.top<<' '<<c.stride<<' '<<c.minDepth<<'\n';
     if(c.ratio)manifest<<"ratio "<<std::setprecision(9)<<c.ratio<<" seed "<<c.seed<<" target "<<target<<'\n';
     for(size_t j=0;j<files.size();++j){auto& p=files[j];manifest<<p.filename().generic_string()<<' '<<sp::fingerprint(p);if(c.ratio)manifest<<' '<<selections[j].rows<<' '<<selections[j].quota;manifest<<'\n';}
     league::bindManifest(c.out,manifest.str());
