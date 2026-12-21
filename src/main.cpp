@@ -126,8 +126,54 @@ void searchRegression(){
     Board t;for(int p:{112,113,97,127,98,126})t.play(p);Search a(t,m,1000000,0,nullptr,base),c(t,m,1000000,0,nullptr,exact);
     auto x=a.root(3,nullptr,8),y=c.root(3,nullptr,8);if(a.completedDepth!=3||c.completedDepth!=3||x.size()!=y.size())throw std::runtime_error("PVS depth regression");
     for(auto& line:x){auto it=std::find_if(y.begin(),y.end(),[&](const auto& q){return q.move==line.move;});if(it==y.end()||it->score!=line.score)throw std::runtime_error("PVS/TT score mismatch");}
+    Search bestOnly(t,m,1000000,0,nullptr,exact);
+    auto best=bestOnly.root(3,nullptr,8,true);
+    if(bestOnly.completedDepth!=3||best.size()!=1||best.front().score!=y.front().score||
+       best.front().move!=y.front().move||bestOnly.nodes>a.nodes)
+        throw std::runtime_error("single-PV root search regression");
     if(Search::fromTT(Search::toTT(WIN-8,4),2)!=WIN-6||Search::fromTT(Search::toTT(-WIN+8,4),2)!=-WIN+6)throw std::runtime_error("TT mate distance");
     std::cout<<"Search regression: TT hits "<<c.ttHits<<" | LMR "<<r.lmrReductions<<" | null attempts/cuts "<<z.nullAttempts<<"/"<<z.nullCuts<<" | baseline/optimized nodes "<<a.nodes<<"/"<<c.nodes<<"\n";
+}
+void tacticalLeafRegression(){
+    Model model;SearchOptions opts{false,false,false,false,false,false};
+    // Black creates two distinct winning endpoints. Depth-one search used
+    // to return the static zero-model score for this forced win.
+    Board b;for(int m:{111,0,112,14,113,210})b.play(m);
+    Search search(b,model,1000,0,nullptr,opts);
+    auto lines=search.root(1,nullptr,24);
+    if(lines.empty()||lines.front().score!=WIN-2||lines.front().pv.size()!=3)
+        throw std::runtime_error("depth-one open-four horizon regression");
+    Board forced;for(int m:{111,110,112,0,113,14,114})forced.play(m);
+    Search defense(forced,model,1000,0,nullptr,opts);
+    auto before=defense.key;
+    if(defense.negamax(0,-WIN,WIN,1)!=0||defense.lengths[1]!=1||defense.pv[1][0]!=115||
+       defense.key!=before||defense.s.b.a!=forced.a)
+        throw std::runtime_error("forced leaf defense regression");
+    // One shared winning square across multiple directions is not a double win.
+    Board cross;for(int m:{110,0,111,1,113,2,114,4,82,5,97,6,127,8,142,9})cross.play(m);
+    ImmediateThreats shared(cross);
+    auto same=shared.firstTwo(1);
+    if(same[0]!=112||same[1]>=0)throw std::runtime_error("crossing threat deduplication");
+    // Compare cached threats against exhaustive legal placements on both
+    // board sizes, including make/undo and gapped/edge positions.
+    std::mt19937 rng(17);
+    for(int n:{15,19})for(int game=0;game<8;++game){
+        Board q;q.n=n;Search t(q,model,1000,0,nullptr,opts);std::vector<int> moves;
+        auto verify=[&](){
+            for(int c:{1,2}){
+                std::vector<int> all;
+                for(int m=0;m<n*n;++m)if(t.s.b.legal(m)&&t.s.b.win(m,c))all.push_back(m);
+                auto a=t.immediate.firstTwo(c);
+                if((a[0]>=0)!=(!all.empty())||(a[1]>=0)!=(all.size()>=2)||
+                   (a[0]>=0&&std::find(all.begin(),all.end(),a[0])==all.end())||
+                   (a[1]>=0&&(a[0]==a[1]||std::find(all.begin(),all.end(),a[1])==all.end())))
+                    throw std::runtime_error("incremental immediate threat mismatch");
+            }
+        };
+        for(int ply=0;ply<80;++ply){auto v=t.s.b.candidates();int m=v[rng()%v.size()];t.move(m);moves.push_back(m);verify();}
+        while(!moves.empty()){t.undo(moves.back());moves.pop_back();verify();}
+    }
+    std::cout<<"Tactical leaf regression: forced defense, open-four mate, distinct crossing squares, 15/19 make/undo PASS\n";
 }
 void trainingRegression(){
     TrainOptions o;TrainStats stats;Model m;m.value[0]=10.f;auto r=parse("PF1 15 1 112 2 113 10000 114 0");learn(m,r,o,stats);
@@ -174,5 +220,5 @@ void x2Regression(){
     if(m.value!=base.value||m.policy!=base.policy||m.interaction!=base.interaction||m.extraValue==value||m.extraPolicy==policy)throw std::runtime_error("X2 frozen base or residual gradient mismatch");
     std::cout<<"DPL-X2 regression: exact pairs, reversal, tactics, D4, incremental 15/19, frozen base PASS\n";
 }
-void test(){progression::regression();x2Regression();threatRegression();searchRegression();trainingRegression();Model m;std::mt19937 rng(42);for(auto& x:m.value)x=float(int(rng()%1000)-500)/1000;Board b;State s(b,m);std::vector<int> moves;for(int i=0;i<40;++i){auto v=s.b.candidates();int p=v[rng()%v.size()];s.move(p);moves.push_back(p);State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("incremental mismatch");}while(!moves.empty()){s.undo(moves.back());moves.pop_back();State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("undo mismatch");}auto r=parse("PF1 15 2 112 113 2 114 100 111 50");if(r.pv.size()!=2)throw std::runtime_error("bad parser test");Board t;for(int i=0;i<4;++i){t.play(112+i);t.play(15+i);}Search ss(t,m,100);auto pv=ss.root();if(!t.win(pv.front().move,1))throw std::runtime_error("missed mate");std::cout<<"PASS\n";}
+void test(){progression::regression();x2Regression();threatRegression();searchRegression();tacticalLeafRegression();trainingRegression();Model m;std::mt19937 rng(42);for(auto& x:m.value)x=float(int(rng()%1000)-500)/1000;Board b;State s(b,m);std::vector<int> moves;for(int i=0;i<40;++i){auto v=s.b.candidates();int p=v[rng()%v.size()];s.move(p);moves.push_back(p);State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("incremental mismatch");}while(!moves.empty()){s.undo(moves.back());moves.pop_back();State fresh(s.b,m);if(std::abs(fresh.val-s.val)>1e-5)throw std::runtime_error("undo mismatch");}auto r=parse("PF1 15 2 112 113 2 114 100 111 50");if(r.pv.size()!=2)throw std::runtime_error("bad parser test");Board t;for(int i=0;i<4;++i){t.play(112+i);t.play(15+i);}Search ss(t,m,100);auto pv=ss.root();if(!t.win(pv.front().move,1))throw std::runtime_error("missed mate");std::cout<<"PASS\n";}
 int main(int argc,char**argv){try{Model m;if(argc>1&&std::string(argv[1])=="upgrade-model"){if(argc!=4)throw std::runtime_error("upgrade-model INPUT OUTPUT");if(fs::exists(argv[3]))throw std::runtime_error("refusing to overwrite model");m.load(argv[2]);m.upgrade();m.save(argv[3]);std::cout<<"DPL-X2 "<<3*TABLE+2*x2::COUNT<<" weights; existing weights preserved\n";return 0;}if(argc>1&&std::string(argv[1])=="reanalyze")return reanalysis::cli(argc,argv);if(argc>1&&std::string(argv[1])=="threat")return threat_cli(argc,argv);if(argc>1&&std::string(argv[1])=="search-bench")return search_bench(argc,argv);if(argc>1&&std::string(argv[1])=="arena")return league::arena_cli(argc,argv);if(argc>1&&std::string(argv[1])=="promote")return league::promote_cli(argc,argv);if(argc>1&&std::string(argv[1])=="loop")return curriculum::cli(argc,argv);if(argc>1&&std::string(argv[1])=="test"){test();return 0;}if(argc>1&&std::string(argv[1])=="selfplay")return selfplay_cli(argc,argv);if(argc>1&&std::string(argv[1])=="train-mixed")return mixed_cli(argc,argv);if(argc>1&&std::string(argv[1])=="train"){if(argc<4||argc>7)throw std::runtime_error("train DATA MODEL [EPOCHS] [LR] [INIT_MODEL]");if(argc>6)m.load(argv[6]);int epochs=argc>4?std::stoi(argv[4]):3;float lr=argc>5?std::stof(argv[5]):.001f;if(epochs<1||lr<=0||!std::isfinite(lr))throw std::runtime_error("invalid training settings");train(m,argv[2],argv[3],epochs,lr);return 0;}std::string mode="piskvork";bool explicitModel=false;for(int i=1;i<argc;++i){std::string a=argv[i];if(a=="--help"||a=="-h"){std::cout<<"pentaflux [--protocol piskvork|yixin|gtp] [--model FILE]\npentaflux upgrade-model INPUT OUTPUT\npentaflux selfplay --model FILE --out DIR [--games N --workers N --nodes N]\npentaflux reanalyze --model FILE --input DIR --out DIR\npentaflux threat --moves LIST [--mode vcf|vct]\npentaflux search-bench [--model FILE --nodes N --positions N]\npentaflux arena --champion FILE --candidate FILE --out DIR\npentaflux promote --champion FILE --candidate FILE --arena DIR --out FILE\npentaflux loop --init FILE --teacher DIR --out DIR\npentaflux train-mixed --teacher DIR --selfplay DIR --init FILE --out FILE [--teacher-ratio F --rows N]\n";return 0;}if(a=="--protocol"||a=="--mode"){if(++i>=argc)throw std::runtime_error("missing protocol");mode=argv[i];}else if(a=="gtp"||a=="piskvork"||a=="yixin"||a=="gomocup")mode=a;else if(a=="--model"){if(++i>=argc)throw std::runtime_error("missing model");m.load(argv[i]);explicitModel=true;}else if(!a.empty()&&a[0]=='-')throw std::runtime_error("unknown flag: "+a);else {m.load(a);explicitModel=true;}}if(!explicitModel){auto p=fs::absolute(argv[0]).parent_path()/"pentaflux.pfx";if(fs::is_regular_file(p))m.load(p);}if(mode=="gtp")return gtp(m);if(mode=="piskvork"||mode=="gomocup"||mode=="yixin")return piskvork(m,mode=="yixin");throw std::runtime_error("unknown protocol: "+mode);}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

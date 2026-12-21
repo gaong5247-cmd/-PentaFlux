@@ -1,4 +1,4 @@
-# PentaFlux / DPL-X2 v0.8.3
+# PentaFlux / DPL-X2 v0.8.4
 
 Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse learned lookup-table model, **not NNUE**. The [separate trainer](https://github.com/gaong5247-cmd/-PentaFlux-TRAINER) generates labeled roots from Rapfi.
 
@@ -8,6 +8,25 @@ Experimental CPU-only freestyle Gomoku engine (15x15 / 19x19). DPL-X is a sparse
 - Sparse supervised SGD, side-to-move teacher-score regression and candidate pair ranking. Current trainer is streaming and single-threaded; it is a baseline, not a measured throughput claim.
 - Portable scalar baseline and compile-time AVX2 gather kernel. The AVX2 artifact must only run on AVX2-capable CPUs; runtime dispatch is future work.
 - Node-limited iterative-deepening alpha-beta, immediate win/block detection, Zobrist TT, interior PVS, killer/history ordering, guarded LMR and verified null-move pruning. A selective 12-move interior beam makes this a prototype, not a complete tactical proof search.
+
+## Tactical horizon and single-PV play (v0.8.4)
+
+- Four-direction incremental bit-lines track legal winning squares for both
+  colors. At a static-search leaf, an immediate win receives a mate score;
+  two distinct enemy winning squares are a forced loss unless we can win
+  first. A unique enemy winning square is defended and the forced sequence
+  is searched until quiet or the existing search limits are reached.
+- Protocol single-PV play and paired arena games probe later root moves with
+  a null window and re-search improving candidates at full width. Selfplay,
+  reanalysis and GUI MultiPV requests retain exact full-window root scores.
+  Use `search-bench --single-pv 1` to benchmark the single-PV path.
+- PFX1/PFX2 and PF1/PF2/PFB1 remain compatible. **Start a fresh selfplay,
+  reanalysis, arena or curriculum output directory** when upgrading: the
+  run manifests now bind the search revision to avoid mixing old and new
+  results. Completed older arenas remain readable for standalone promotion.
+- The tactical correction is not a complete VCT solution and the selective
+  interior width remains 12. Measure playing strength with paired games on
+  actual trained models; search throughput alone is not Elo.
 
 ## GENSFEN-style packed teacher data (v0.8.3)
 
@@ -219,7 +238,8 @@ substantial additional searching; no Elo improvement is guaranteed.
   scaled to the node budget) and stores depth, bound, move and normalized
   mate scores. No cross-model or cross-worker TT sharing.
 - Interior PVS uses a null window for later moves and full-window re-search
-  when necessary. Root candidates retain full windows for PF1/PF2 MultiPV.
+  when necessary. Root candidates retain full windows for PF1/PF2 MultiPV;
+  single-PV play uses root PVS since v0.8.4.
 - Killer/history and TT move ordering reorder only the existing interior
   beam. LMR reduces a late quiet non-PV move by one ply and restores full
   depth on an alpha improvement. Potential gapped three-or-better threats for

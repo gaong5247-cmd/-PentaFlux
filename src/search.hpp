@@ -3,11 +3,74 @@
 // pruning and reductions are restricted to interior nodes.
 struct RootLine { int move=0, score=0; std::vector<int> pv; uint64_t nodes=0; };
 struct SearchOptions {bool tt=true,pvs=true,lmr=true,nullMove=true,ordering=true,threats=true;};
+// Incremental four-direction bit-lines. Each placement changes only four
+// lines. A winning hole is an empty cell in a five-cell window whose other
+// four cells are friendly. This also handles gaps, edges and overlines.
+struct ImmediateThreats {
+    static constexpr int STRIDE=37, LINES=4*STRIDE;
+    struct Line { uint32_t valid=0; std::array<uint32_t,2> stones{},wins{}; };
+    int n;
+    std::array<Line,LINES> lines{};
+    std::array<std::array<uint64_t,3>,2> active{};
+    explicit ImmediateThreats(const Board& b):n(b.n){
+        for(int m=0;m<n*n;++m) for(int d=0;d<4;++d){
+            auto [i,bit]=address(m,d);
+            lines[i].valid|=bit;
+            if(b.a[m])lines[i].stones[b.a[m]-1]|=bit;
+        }
+        for(int i=0;i<LINES;++i)refresh(i);
+    }
+    std::pair<int,uint32_t> address(int m,int d)const{
+        int x=m%n,y=m/n;
+        int line=d==0?y:d==1?x:d==2?x-y+n-1:x+y;
+        return {d*STRIDE+line,1u<<(d==1?y:x)};
+    }
+    int square(int i,int offset)const{
+        int d=i/STRIDE,line=i%STRIDE;
+        if(d==0)return line*n+offset;
+        if(d==1)return offset*n+line;
+        int y=d==2?offset-line+n-1:line-offset;
+        return y*n+offset;
+    }
+    static uint32_t holes(uint32_t stones){
+        uint32_t a=stones,b=stones>>1,c=stones>>2,d=stones>>3,e=stones>>4;
+        return (b&c&d&e)|((a&c&d&e)<<1)|((a&b&d&e)<<2)|((a&b&c&e)<<3)|((a&b&c&d)<<4);
+    }
+    void refresh(int i){
+        auto& l=lines[i];uint32_t empty=l.valid&~(l.stones[0]|l.stones[1]);
+        for(int c=0;c<2;++c){
+            l.wins[c]=holes(l.stones[c])&empty;
+            uint64_t bit=uint64_t(1)<<(i%64);
+            if(l.wins[c])active[c][i/64]|=bit;else active[c][i/64]&=~bit;
+        }
+    }
+    void update(int m,int side,bool add){
+        for(int d=0;d<4;++d){
+            auto [i,bit]=address(m,d);auto& stones=lines[i].stones[side-1];
+            if(add)stones|=bit;else stones&=~bit;
+            refresh(i);
+        }
+    }
+    // Count distinct winning squares, capped at two; crossing lines can
+    // point to the same square and must not be mistaken for a double threat.
+    std::array<int,2> firstTwo(int side)const{
+        std::array<int,2> result{-1,-1};
+        for(int w=0;w<3;++w) for(uint64_t bits=active[side-1][w];bits;bits&=bits-1){
+            int i=w*64+std::countr_zero(bits);
+            for(uint32_t holes=lines[i].wins[side-1];holes;holes&=holes-1){
+                int m=square(i,std::countr_zero(holes));
+                if(result[0]<0)result[0]=m;
+                else if(result[0]!=m){result[1]=m;return result;}
+            }
+        }
+        return result;
+    }
+};
 struct Search {
     using Clock=std::chrono::steady_clock;
     enum Bound:uint8_t{EMPTY,EXACT,LOWER,UPPER};
     struct Entry {uint64_t key=0;int score=0;int16_t move=-1;int8_t depth=0;Bound bound=EMPTY;};
-    State s;uint64_t nodes=0,limit=0;bool stopped=false;int completedDepth=0;
+    State s;ImmediateThreats immediate;uint64_t nodes=0,limit=0;bool stopped=false;int completedDepth=0;
     const std::atomic_bool* cancel=nullptr;Clock::time_point start=Clock::now(),deadline=Clock::time_point::max();
     std::array<std::array<int,32>,32> pv{};std::array<int,32> lengths{};
     std::array<std::array<int,2>,32> killers{};
@@ -24,13 +87,13 @@ struct Search {
         for(int i=0;i<b.n*b.n;++i)if(b.a[i])h^=keys()[i][b.a[i]-1];
         return h;
     }
-    explicit Search(Board b,const Model& m,uint64_t l,uint64_t millis=0,const std::atomic_bool* c=nullptr,SearchOptions options={}):s(b,m),limit(l),cancel(c),key(hash(b)),opt(options){
+    explicit Search(Board b,const Model& m,uint64_t l,uint64_t millis=0,const std::atomic_bool* c=nullptr,SearchOptions options={}):s(b,m),immediate(b),limit(l),cancel(c),key(hash(b)),opt(options){
         if(millis)deadline=start+std::chrono::milliseconds(millis);
         for(auto& k:killers)k.fill(-1);
         if(opt.tt){size_t n=64;while(n<std::min<uint64_t>(l,65536))n*=2;tt.resize(n);}
     }
-    void move(int m){key^=keys()[m][s.b.side()-1]^sideKey();s.move(m);}
-    void undo(int m){key^=keys()[m][s.b.a[m]-1]^sideKey();s.undo(m);}
+    void move(int m){int side=s.b.side();key^=keys()[m][side-1]^sideKey();immediate.update(m,side,true);s.move(m);}
+    void undo(int m){int side=s.b.a[m];key^=keys()[m][side-1]^sideKey();immediate.update(m,side,false);s.undo(m);}
     void pass(){s.b.flipped=!s.b.flipped;key^=sideKey();}
     bool stop(){return stopped=stopped||(cancel&&cancel->load(std::memory_order_relaxed))||nodes>=limit||(deadline!=Clock::time_point::max()&&(nodes&63u)==0&&Clock::now()>=deadline);}
     static int toTT(int score,int level){return score>=WIN-64?score+level:score<=-WIN+64?score-level:score;}
@@ -66,7 +129,27 @@ struct Search {
     int negamax(int depth,int alpha,int beta,int level,bool allowNull=true){
         lengths[level]=0;if(stop())return s.eval();++nodes;
         if(s.b.ply==s.b.n*s.b.n)return 0;
-        if(depth<=0||level>=30)return s.eval();
+        if(depth<=0||level>=30){
+            // Tactical leaf: resolve immediate wins before static evaluation.
+            // A single enemy winning square forces a defense; continue until
+            // quiet (or the existing hard ply/node/time limit is reached).
+            const int side=s.b.side();
+            auto own=immediate.firstTwo(side);
+            if(own[0]>=0){pv[level][0]=own[0];lengths[level]=1;return WIN-level;}
+            auto enemy=immediate.firstTwo(3-side);
+            if(enemy[1]>=0){
+                if(level<30){pv[level][0]=enemy[0];pv[level][1]=enemy[1];lengths[level]=2;}
+                return -WIN+level+1;
+            }
+            if(enemy[0]>=0&&level<30){
+                int m=enemy[0];move(m);int score=-negamax(0,-beta,-alpha,level+1,allowNull);undo(m);
+                if(stopped)return 0;
+                pv[level][0]=m;lengths[level]=1+lengths[level+1];
+                for(int j=0;j<lengths[level+1];++j)pv[level][j+1]=pv[level+1][j];
+                return score;
+            }
+            return s.eval();
+        }
         const int originalAlpha=alpha;const bool pvNode=beta-alpha>1;int ttMove=-1;
         if(!tt.empty()&&!s.b.flipped){const auto& e=tt[key&(tt.size()-1)];
             if(e.bound!=EMPTY&&e.key==key){++ttHits;ttMove=e.move;int score=fromTT(e.score,level);
@@ -116,7 +199,7 @@ struct Search {
         }
         save(depth,level,best,bestMove,best>=beta?LOWER:best<=originalAlpha?UPPER:EXACT);return best;
     }
-    std::vector<RootLine> root(int maxdepth=6,const std::array<bool,MAX>* blocked=nullptr,int maxRootMoves=0){
+    std::vector<RootLine> root(int maxdepth=6,const std::array<bool,MAX>* blocked=nullptr,int maxRootMoves=0,bool singlePV=false){
         auto moves=order(blocked);if(maxRootMoves>0&&moves.size()>size_t(maxRootMoves))moves.resize(maxRootMoves);if(moves.empty())return {};std::vector<RootLine> result={{moves[0],s.eval(),{moves[0]},0}};
         // Reserve enough nodes for the initial full-window root pass.
         // At 512-node selfplay budgets only VCF runs; VCT gets a bounded
@@ -135,7 +218,43 @@ struct Search {
             }
         }
         maxdepth=std::clamp(maxdepth,1,30);
-        for(int d=1;d<=maxdepth&&!stop();++d){std::vector<RootLine> r;for(int m:moves){auto before=nodes;int c=s.b.side();if(s.b.win(m,c)){r={{m,WIN,{m},0}};break;}move(m);int sc=-negamax(d-1,-WIN,WIN,1);undo(m);if(stopped)break;RootLine l{m,sc,{m},nodes-before};for(int j=0;j<lengths[1];++j)l.pv.push_back(pv[1][j]);r.push_back(std::move(l));}if(stopped)break;std::stable_sort(r.begin(),r.end(),[](const auto& a,const auto& b){return a.score>b.score;});if(!r.empty()){completedDepth=d;result=std::move(r);moves.clear();for(const auto& p:result)moves.push_back(p.move);if(result[0].score>=WIN-30)break;}}
+        for(int d=1;d<=maxdepth&&!stop();++d){
+            std::vector<RootLine> r;
+            for(int m:moves){
+                auto before=nodes;int c=s.b.side();
+                if(s.b.win(m,c)){r={{m,WIN,{m},0}};break;}
+                move(m);int sc;
+                // Real games only need the best root move. Probe other moves
+                // with a null window and re-search challengers. Training and
+                // reanalysis keep exact full-window MultiPV labels.
+                if(singlePV&&opt.pvs&&!r.empty()){
+                    int best=r.front().score;
+                    sc=-negamax(d-1,-best-1,-best,1);
+                    if(!stopped&&sc>best){++pvsResearch;sc=-negamax(d-1,-WIN,WIN,1);}
+                }else sc=-negamax(d-1,-WIN,WIN,1);
+                undo(m);if(stopped)break;
+                if(singlePV&&!r.empty()&&sc<=r.front().score)continue;
+                RootLine l{m,sc,{m},nodes-before};
+                for(int j=0;j<lengths[1];++j)l.pv.push_back(pv[1][j]);
+                if(singlePV&&!r.empty())r.front()=std::move(l);else r.push_back(std::move(l));
+                if(singlePV&&r.front().score>=WIN)break;
+            }
+            if(stopped)break;
+            if(!r.empty()){
+                completedDepth=d;
+                if(singlePV){
+                    // Keep every eligible candidate in the next iteration;
+                    // only the best move's exact score is published.
+                    auto it=std::find(moves.begin(),moves.end(),r.front().move);
+                    if(it!=moves.end())std::rotate(moves.begin(),it,it+1);
+                }else{
+                    std::stable_sort(r.begin(),r.end(),[](const auto& a,const auto& b){return a.score>b.score;});
+                    moves.clear();for(const auto& p:r)moves.push_back(p.move);
+                }
+                result=std::move(r);
+                if(result[0].score>=WIN-30)break;
+            }
+        }
         return result;
     }
 };

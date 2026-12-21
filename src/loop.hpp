@@ -33,7 +33,7 @@ uint64_t scaled(uint64_t base,uint64_t step,uint64_t cap,int generation){
     uint64_t n=uint64_t(generation-1);if(n&&step>(cap-base)/n)return cap;return base+n*step;
 }
 std::string manifest(const Config& c){
-    std::ostringstream o;o<<(c.dual?"PFLOOP7\n":growth(c)?"PFLOOP6\n":"PFLOOP5\n")<<"initial "<<sp::fingerprint(c.initial)<<"\nteacher "<<teacherSignature(c)
+    std::ostringstream o;o<<(c.dual?"PFLOOP7\n":growth(c)?"PFLOOP6\n":"PFLOOP5\n")<<"search_revision 2\ninitial "<<sp::fingerprint(c.initial)<<"\nteacher "<<teacherSignature(c)
       <<"\ngenerations "<<c.generations<<"\ngames "<<c.games<<"\narena_games "<<c.arenaGames
       <<"\nsize "<<c.size<<"\ndepth "<<c.depth<<"\nwidth "<<c.width<<"\nnodes "<<c.nodes<<"\narena_nodes "<<c.arenaNodes
       <<"\nrows "<<c.rows<<"\nepochs "<<c.epochs<<"\nseed "<<c.seed<<"\nstart_teacher "<<number(c.startTeacher)
